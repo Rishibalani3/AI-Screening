@@ -1,0 +1,2 @@
+# Optional dependency; text/Markdown mode uses only the Python standard library.
+pypdf==5.1.0

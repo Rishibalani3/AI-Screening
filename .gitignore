@@ -1,0 +1,19 @@
+poc_outputs/
+__pycache__/
+.venv/
+
+# Secrets (Nothing Goes Out rule)
+.env
+.env.*
+*.key
+*.pem
+
+# Local-only internal company / ERP material (Nothing Goes Out rule)
+PRIVATE_NOTES.md
+docs/
+architecture.md
+concepts.md
+decisions.md
+flows.md
+manifest.md
+onboarding.md

@@ -2,7 +2,7 @@
 
 > Purpose: Keep the initial prototype small and track what moves into later versions.
 
-**Version:** `v0.2-poc` · **Status:** v0.1 flow live-tested; v0.2 topic-planned interview implemented and locally tested, live trial pending · **Volume:** about 10–20 applications per role, up to about 100.
+**Version:** `v0.3-poc` · **Status:** v0.1 and v0.2 live-verified; v0.3 `--mode hr` live-tested and summary layout refined; `--mode mixed` live test deferred · **Volume:** about 10–20 applications per role, up to about 100.
 
 ## V1-Now (POC)
 
@@ -17,19 +17,30 @@ Checked items mean implemented in code. Only the live-trial item was validated a
 - [x] Check the internal coding standards and record the subset that applies to a local synthetic POC (local `PRIVATE_NOTES.md`).
 - [x] Run a synthetic interview against the APIM gateway (`Junior Python Developer`, `sample_resume.md`, routine model, `responses`); `transcript.json` and `summary.md` generated cleanly under `poc_outputs/` and reviewed.
 - [x] Add the Nothing Goes Out rule (`PROGRESS.md`, `AGENTS.md`, README); move internal details to ignored `PRIVATE_NOTES.md`; ignore internal research docs and `docs/`.
-- [ ] Owner: untrack internal files (`git rm --cached`), verify staged diff, and decide on history cleanup for the two already-pushed commits (they contain internal docs and gateway details; no secrets found).
+- [x] Owner: untracked internal files and replaced the pushed history with one clean commit; only public-safe files are tracked.
 - [ ] Confirm with the gateway owner that the pilot key may be used by this local test script.
 - [x] Exercise input/error/interruption paths and PDF extraction (moved into v0.2 local checks below).
 
-## v0.2-poc (current)
+## v0.2-poc (done, live-verified)
 
 - [x] Breadth before depth: planning call picks `--topics` (default 3) distinct résumé topics; one opening question each plus up to `--follow-ups` (default 1); model may skip with `[[NEXT_TOPIC]]`; fallback to one generic topic.
 - [x] Lightweight question templates as built-in styles (opening = concrete situation; follow-up = one detail). No fixed question bank.
 - [x] Generic transcript schema `screening-session/0.2` (`job`, `candidate`, `plan.topics[]`, `turns[]` with `topic_id`/`kind`); résumé stored by file name only; review grouped by topic.
 - [x] Synthetic data-analyst résumé (`.md` + text-based `.pdf`) and stdlib `test_screening_poc.py` (fake model server): 14 tests pass locally with pinned `pypdf`, and without it.
-- [ ] Owner: run `python -m unittest -v test_screening_poc` on the Windows machine.
-- [ ] Owner: live-test v0.2 on the gateway with the PDF and Markdown résumés; confirm 2–3 distinct topics and on-topic follow-ups.
-- [ ] Adjust defaults or prompt wording only if the live review shows a problem.
+- [x] Owner: `python -m unittest -v test_screening_poc` passed on the Windows machine.
+- [x] Owner: live PDF trial on the gateway (`sample_resume_data_analyst.pdf`): 3 distinct topics, on-topic follow-up, clean `transcript.json` and `summary.md`.
+
+## v0.3-poc (current)
+
+- [x] `--mode technical` (default, unchanged behaviour), `hr` (non-technical HR screening themes) and `mixed` (both; each topic labelled `technical`/`hr`); question style chosen per topic type; typed fallback topics.
+- [x] Guardrails unchanged in every mode (no scoring/ranking/hiring recommendation, no protected-trait, unrelated-personal or salary-history questions, no "culture fit" judgments).
+- [x] Transcript schema `screening-session/0.3` with `mode` and topic `type`; `summary.md` starts with `Interview mode:`; README documents modes with a placeholder example.
+- [x] Mode tests (all three modes, fallback, invalid mode): 17 tests pass locally with pinned `pypdf` and without it.
+- [x] Owner: live-tested `--mode hr`: non-technical topic planning and neutral evidence extraction confirmed.
+- [x] Refine `summary.md` for quick scanning: ≤220 words in `## Quick takeaway`, `## Evidence by topic` (one bullet per topic with Q numbers), `## Suggested follow-up` (2–3 bullets); `Interview mode:` header and all guardrails kept; review-layout test added (18 tests pass locally).
+- [ ] Owner: run `python -m unittest -v test_screening_poc` on Windows and re-check one `--mode hr` summary with the new layout.
+- [ ] Deferred for later: live-test `--mode mixed` (confirm both `technical` and `hr` topics).
+- [ ] Adjust wording only if a live review shows a problem.
 
 ## Later-V2 / Future Versions
 
@@ -53,3 +64,6 @@ Checked items mean implemented in code. Only the live-trial item was validated a
 | `v0.1-poc` | 2026-12-07 | Live synthetic trial completed and reviewed on the APIM gateway's routine model (`responses`); end-to-end flow working. Breadth-vs-depth tuning added to Later-V2; edge-case/PDF testing deferred. No code changes. |
 | `v0.1-poc` | 2026-12-07 | Public-safety cleanup: Nothing Goes Out rule, `AGENTS.md`, sanitized tracked docs, internal details moved to ignored `PRIVATE_NOTES.md`, `.gitignore` extended. No code changes. |
 | `v0.2-poc` | 2026-12-08 | Topic-planned interview (breadth before depth), question-style templates, transcript schema 0.2, synthetic PDF résumé, stdlib behaviour tests. Local checks pass; live trial pending. |
+| `v0.2-poc` | 2026-12-10 | Unit tests passed on Windows; live PDF trial passed (3 topics, on-topic follow-up). Public history replaced by one clean commit. |
+| `v0.3-poc` | 2026-12-10 | Added `--mode technical/hr/mixed`, transcript schema 0.3 (`mode`, topic `type`), mode line in summary, mode tests (17 total). Local checks pass; Windows/live trial pending. |
+| `v0.3-poc` | 2026-12-10 | `--mode hr` live-tested. Review prompt tightened to ≤220 words in three scannable sections (Quick takeaway, Evidence by topic bullets, Suggested follow-up); guardrails unchanged; review-layout test added (18 tests). `--mode mixed` live test deferred. |

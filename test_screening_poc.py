@@ -24,12 +24,16 @@ HERE = Path(__file__).resolve().parent
 RESUME = HERE / "test_resumes" / "sample_resume.md"
 PDF_RESUME = HERE / "test_resumes" / "sample_resume_data_analyst.pdf"
 ANSWERS = "My synthetic answer.\n" * 20
+REVIEW_TEXT = ("## Quick takeaway\nAnswers gave concrete examples; one topic stayed thin.\n\n"
+               "## Evidence by topic\n- **Data cleaning (Q1, Q2):** Described a fix; impact unverified.\n\n"
+               "## Suggested follow-up\n- Ask for one measurable result.")
+REVIEW_HEADINGS = ("## Quick takeaway", "## Evidence by topic", "## Suggested follow-up")
 PLAN = {"topics": [
-    {"name": "Data cleaning", "resume_evidence": "duplicate records", "why_relevant": "data quality"},
-    {"name": "data cleaning", "resume_evidence": "duplicate topic", "why_relevant": "dropped"},
-    {"name": "SQL reporting", "resume_evidence": "weekly report", "why_relevant": "reporting"},
-    {"name": "Testing", "resume_evidence": "unit tests", "why_relevant": "quality"},
-    {"name": "Extra topic", "resume_evidence": "beyond the limit", "why_relevant": "dropped"},
+    {"name": "Data cleaning", "type": "technical", "resume_evidence": "duplicate records", "why_relevant": "quality"},
+    {"name": "data cleaning", "type": "technical", "resume_evidence": "duplicate topic", "why_relevant": "dropped"},
+    {"name": "Team communication", "type": "hr", "resume_evidence": "presented findings", "why_relevant": "teamwork"},
+    {"name": "Testing", "type": "unknown-label", "resume_evidence": "unit tests", "why_relevant": "quality"},
+    {"name": "Extra topic", "type": "hr", "resume_evidence": "beyond the limit", "why_relevant": "dropped"},
 ]}
 
 
@@ -59,8 +63,8 @@ class FakeModel(BaseHTTPRequestHandler):
         system, last = messages[0]["content"], messages[-1]["content"]
         if system.startswith("Plan"):
             text = "not json" if self.mode == "bad_plan" else "```json\n" + json.dumps(PLAN) + "\n```"
-        elif system.startswith("Write a concise review"):
-            text = "## Evidence by topic\nT1: Q1 gives evidence."
+        elif system.startswith("Write a scannable review"):
+            text = REVIEW_TEXT
         elif self.mode == "next_topic" and "follow-up" in last:
             text = "[[NEXT_TOPIC]]"
         else:
@@ -104,13 +108,14 @@ class ScreeningPocTests(unittest.TestCase):
         environ.update(POC_API_BASE=self.base, POC_MODEL="test-model", POC_API_KEY="test-key-123",
                        PYTHONIOENCODING="utf-8")
         environ.update(env)
+        before = set((self.tmp / "poc_outputs").glob("*/transcript.json"))
         done = subprocess.run(
             [sys.executable, str(self.tmp / "screening_poc.py"), "--role", "Junior Analyst",
              "--resume", str(resume), *args],
             input=answers, capture_output=True, text=True, encoding="utf-8", env=environ, timeout=60,
         )
         output = done.stdout + done.stderr
-        found = sorted((self.tmp / "poc_outputs").glob("*/transcript.json"))
+        found = sorted(set((self.tmp / "poc_outputs").glob("*/transcript.json")) - before)  # This run only.
         transcript = json.loads(found[-1].read_text(encoding="utf-8")) if found else None
         summary = found[-1].with_name("summary.md").read_text(encoding="utf-8") if found else ""
         self.assertNotIn("test-key-123", output)
@@ -120,13 +125,13 @@ class ScreeningPocTests(unittest.TestCase):
         code, output, t, summary = self.run_poc(
             POC_WIRE_API="responses", POC_API_KEY_HEADER="Ocp-Apim-Subscription-Key")
         self.assertEqual(code, 0, output)
-        self.assertEqual((t["schema"], t["status"]), ("screening-session/0.2", "completed"))
-        self.assertEqual([x["name"] for x in t["plan"]["topics"]], ["Data cleaning", "SQL reporting", "Testing"])
+        self.assertEqual((t["schema"], t["status"], t["mode"]), ("screening-session/0.3", "completed", "technical"))
+        self.assertEqual([x["name"] for x in t["plan"]["topics"]], ["Data cleaning", "Team communication", "Testing"])
         self.assertEqual([(x["topic_id"], x["kind"]) for x in t["turns"]],
                          [(f"T{n}", k) for n in (1, 2, 3) for k in ("opening", "follow_up")])
         self.assertEqual(t["candidate"]["resume_file"], "sample_resume.md")
         self.assertNotIn(str(HERE), json.dumps(t))
-        self.assertIn("Evidence by topic", summary)
+        self.assertIn("## Evidence by topic", summary)
         self.assertEqual(len(FakeModel.calls), 8)  # plan + 6 questions + review
         for call in FakeModel.calls:
             self.assertTrue(call["path"].endswith("/v1/responses"))
@@ -156,6 +161,64 @@ class ScreeningPocTests(unittest.TestCase):
         self.assertEqual((t["plan"]["source"], len(t["plan"]["topics"]), len(t["turns"])), ("fallback", 1, 2))
         self.assertIn("generic topic", output)
 
+    def system_text(self, kind):
+        """All system/controller text sent in calls of one kind: plan, interview or review."""
+        starts = {"plan": "Plan", "interview": "You are conducting", "review": "Write a scannable review"}[kind]
+        texts = []
+        for call in FakeModel.calls:
+            messages = call["body"].get("input") or call["body"].get("messages")
+            if messages[0]["content"].startswith(starts):
+                texts += [m["content"] for m in messages if m["role"] == "system"]
+        return "\n".join(texts)
+
+    def test_modes_set_topic_types_styles_and_summary(self):
+        expected = {"technical": ["technical"] * 3, "hr": ["hr"] * 3, "mixed": ["technical", "hr", "technical"]}
+        for mode, types in expected.items():
+            with self.subTest(mode=mode):
+                FakeModel.calls.clear()
+                code, output, t, summary = self.run_poc("--mode", mode)
+                self.assertEqual(code, 0, output)
+                self.assertEqual((t["schema"], t["mode"]), ("screening-session/0.3", mode))
+                self.assertEqual([x["type"] for x in t["plan"]["topics"]], types)
+                self.assertIn(f"Interview mode: {mode}", summary)
+                self.assertIn(f"Mode: {mode}.", output)
+                plan, interview = self.system_text("plan"), self.system_text("interview")
+                self.assertEqual("non-technical HR screening themes" in plan, mode == "hr")
+                self.assertEqual("stay non-technical" in interview, "hr" in types)
+                self.assertEqual("debugging step" in interview, "technical" in types)
+                for kind in ("plan", "interview", "review"):  # Guardrails apply in every mode.
+                    self.assertRegex(self.system_text(kind), r"protected\s+traits")
+
+    def test_review_prompt_asks_for_scannable_layout_with_guardrails(self):
+        code, output, t, summary = self.run_poc("--mode", "hr")
+        self.assertEqual(code, 0, output)
+        prompt = " ".join(self.system_text("review").split())  # Ignore prompt line wrapping.
+        positions = [prompt.find(h) for h in REVIEW_HEADINGS]
+        self.assertTrue(all(p >= 0 for p in positions) and positions == sorted(positions), prompt)
+        for rule in ("at most 220 words", "One bullet per planned topic", "2-3 short bullets",
+                     "distinguish resume claims from interview answers", "never invent evidence",
+                     "Mark unanswered or skipped questions as unanswered", "insufficient interview evidence",
+                     "Do not score, rank, recommend hiring or rejection", '"culture fit"', "protected traits"):
+            self.assertIn(rule, prompt)
+        self.assertTrue(summary.startswith("# Review summary\n\nInterview mode: hr\n\n## Quick takeaway"), summary)
+        positions = [summary.find(h) for h in REVIEW_HEADINGS]
+        self.assertTrue(all(p >= 0 for p in positions) and positions == sorted(positions), summary)
+
+    def test_mode_fallback_topics(self):
+        FakeModel.mode = "bad_plan"
+        for mode, types in {"technical": ["technical"], "hr": ["hr"], "mixed": ["technical", "hr"]}.items():
+            with self.subTest(mode=mode):
+                code, output, t, _ = self.run_poc("--mode", mode)
+                self.assertEqual(code, 0, output)
+                self.assertEqual(t["plan"]["source"], "fallback")
+                self.assertEqual([x["type"] for x in t["plan"]["topics"]], types)
+
+    def test_invalid_mode_is_rejected_before_any_call(self):
+        code, output, t, _ = self.run_poc("--mode", "sales")
+        self.assertEqual((code, t), (2, None), output)
+        self.assertIn("invalid choice", output)
+        self.assertEqual(FakeModel.calls, [])
+
     def test_topic_and_follow_up_limits(self):
         code, output, t, _ = self.run_poc("--topics", "1", "--follow-ups", "0")
         self.assertEqual((code, len(t["turns"])), (0, 1), output)
@@ -166,7 +229,7 @@ class ScreeningPocTests(unittest.TestCase):
         code, output, t, summary = self.run_poc(answers="First answer.\ndone\n")
         self.assertEqual((code, t["status"], len(t["turns"])), (0, "user_finished", 2), output)
         self.assertIsNone(t["turns"][1]["answer"])
-        self.assertIn("Evidence by topic", summary)
+        self.assertIn("## Quick takeaway", summary)
 
     def test_end_of_input_saves_progress(self):
         code, output, t, summary = self.run_poc(answers="")

@@ -1,4 +1,4 @@
-# Terminal screening POC — v0.2-poc
+# Terminal screening POC — v0.3-poc
 
 A single Python script for a synthetic resume → topic-planned terminal Q&A → local
 transcript and concise human review. Python 3.10+; no mandatory third-party packages.
@@ -54,10 +54,23 @@ resume (default 3), each with its resume evidence. The script then asks one open
 question per topic (a concrete situation: what, how, result) and up to `--follow-ups`
 follow-ups (default 1) that probe one detail. The model may skip a topic's remaining
 follow-ups when the answer already covers it. Defaults give at most 6 questions.
-If the plan is unusable, the script continues with one generic topic.
+If the plan is unusable, the script continues with generic topics.
+
+### Interview modes (`--mode`)
+
+| Mode | Topics planned | Question style |
+| --- | --- | --- |
+| `technical` (default) | Hands-on skills, projects and responsibilities from the resume | Concrete situation (what, how, result); follow-ups probe a trade-off, debugging step, decision or outcome |
+| `hr` | Non-technical HR screening: motivation for the role, work style, collaboration, communication, ownership, practical role expectations | Behavioural, non-technical; follow-ups probe the candidate's own actions, reasoning, teamwork or learning |
+| `mixed` | Both; each topic is labelled `technical` or `hr` | Per topic, using that type's style |
+
+Every mode keeps the same guardrails: no scoring, ranking or hiring recommendation,
+no questions about protected traits, unrelated personal life or salary history, and
+no "culture fit" judgments in the review.
 
 ```powershell
-python .\screening_poc.py --role "Junior Data Analyst" --resume ".\test_resumes\sample_resume_data_analyst.pdf" --topics 3 --follow-ups 1
+# Placeholder example: replace the role and resume with your own synthetic test data.
+python .\screening_poc.py --role "<Role title>" --resume ".\test_resumes\<synthetic_resume>.md" --mode hr --topics 3 --follow-ups 1
 ```
 
 Answer one question at a time. Blank answers are re-prompted. Type `done` or `exit`
@@ -72,11 +85,17 @@ another model request. Answers are single-line in this lightweight POC.
   Encrypted, scanned/image-only PDFs and OCR are unsupported; export to text instead.
 - Each session writes `poc_outputs/<UTC timestamp>_<id>/transcript.json` and
   `summary.md`, relative to the script directory. `transcript.json` (schema
-  `screening-session/0.2`) holds `job.title`, `candidate.resume_file` (file name only)
-  and `candidate.resume_text`, `plan.topics[]` (`id`, `name`, `resume_evidence`,
-  `why_relevant`), and `turns[]` (`number`, `topic_id`, `kind`, `question`, `answer`),
-  plus model, wire API and status. A last unanswered question remains in the
-  transcript. `summary.md` groups evidence by topic.
+  `screening-session/0.3`) holds `mode`, `job.title`, `candidate.resume_file` (file
+  name only) and `candidate.resume_text`, `plan.topics[]` (`id`, `name`, `type`
+  = `technical`/`hr`, `resume_evidence`, `why_relevant`), and `turns[]` (`number`,
+  `topic_id`, `kind`, `question`, `answer`), plus model, wire API and status. Readers of
+  older `0.2` transcripts can treat a missing `mode`/`type` as `technical`. A last
+  unanswered question remains in the transcript. `summary.md` starts with
+  `Interview mode: <mode>`, then a model review of at most 220 words in three
+  sections: `## Quick takeaway` (1–2 neutral sentences), `## Evidence by topic` (one
+  bullet per topic with question numbers: what the answers showed vs. what stayed
+  unaddressed or resume-only) and `## Suggested follow-up` (2–3 bullets for a human
+  interviewer). If the review call fails, a short fallback summary is saved instead.
 - Transcripts are checkpointed before displaying questions and after each answer.
   Model failures stop the session with a clear error and preserve recorded turns.
   If a review fails, `summary.md` contains counts/status and asks for manual review.
@@ -103,7 +122,10 @@ Local checks (standard library, fake model server, no network, synthetic data):
 python -m unittest -v test_screening_poc
 ```
 
-They cover the topic plan and follow-up limits, both wire APIs and key headers,
+They cover the topic plan and follow-up limits, the review layout and its guardrail
+wording, all three `--mode` values (topic
+types, question styles, guardrail text, summary line, fallback topics) and an invalid
+mode, both wire APIs and key headers,
 early finish, interruption, file/PDF/configuration errors, redirects and 401s. PDF
 checks run only when `pypdf` is installed. Coverage is not measured.
 

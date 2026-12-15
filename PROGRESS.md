@@ -11,9 +11,11 @@
 
 ## Current phase & version
 
-`POC` · `v0.3-poc` · Interview modes (`--mode technical|hr|mixed`) implemented; `--mode hr` live-tested; `summary.md` refined for quick scanning; `--mode mixed` live test deferred. `v0.2-poc` (topic-planned, breadth before depth) passed its unit tests and a live PDF trial on Windows; `v0.1-poc` end-to-end flow was live-tested earlier on a company Azure APIM gateway. This is not a production deployment.
+`POC` · `v0.3-poc` complete and verified · `--mode hr` live-tested; the updated ≤220-word, three-section `summary.md` layout verified live and in 18 unit tests; full code review complete; pushed to GitHub. `--mode mixed` and ERP integration remain deferred pending HR feedback. Codex CLI is the active workflow tool. This is not a production deployment.
 
 ## Confirmed decisions
+
+- Active workflow tool: Codex CLI.
 
 - Expect about 10–20 applications per role, up to about 100.
 - Upload a test résumé, let the LLM lead the Q&A, and capture the transcript and summary for the owner's review.
@@ -31,7 +33,7 @@
 
 - Provider: trial gateway/model confirmed working (including `store: false`). Still open: gateway-owner approval for using the pilot key from this script, and the long-term provider/cost choice beyond the POC.
 - Future hosting, support and recovery remain open; this POC only checkpoints local interview work, without application ingestion.
-- ERP/portal integration is future work; details stay in local-only research docs.
+- `--mode mixed` live testing and ERP integration remain deferred pending HR feedback; details stay in local-only research docs.
 
 ## Done / next
 
@@ -45,7 +47,8 @@
 - **Done (v0.3-poc, 2026-12-10, local only):** Added `--mode technical|hr|mixed` (mode-specific planning focus, per-topic-type question styles, typed fallback topics), recorded `mode` and topic `type` in transcript schema 0.3, `Interview mode:` line in `summary.md`, and mode tests in `test_screening_poc.py` (17 tests).
 - **Done (v0.3 `--mode hr` live test, 2026-12-10):** Owner confirmed non-technical topic planning and neutral evidence extraction work well; feedback was that `summary.md` paragraphs were dense to scan.
 - **Done (summary layout, 2026-12-10, local only):** `REVIEW_PROMPT` now asks for ≤220 words in three fixed sections (Quick takeaway / Evidence by topic bullets / Suggested follow-up); safety and grounding rules unchanged. Header line `Interview mode: <mode>` unchanged. Added a review-layout test (18 tests).
-- **Next:** (1) Owner runs the tests on Windows and re-runs one `--mode hr` interview to check the new summary layout (command in `PRIVATE_NOTES.md`). (2) `--mode mixed` live test deferred for later. (3) Tune wording only if a live review shows a problem. Still deferred: HR-approved fixed question bank, AI résumé screening, ERP integration.
+- **Complete (v0.3-poc sign-off, 2026-12-14):** `--mode hr` and the updated ≤220-word, three-section `summary.md` layout verified live; the layout is covered by 18 unit tests. Full code review completed and release pushed to GitHub. Codex CLI is the active workflow tool.
+- **Deferred pending HR feedback:** live-test `--mode mixed` and ERP integration. Also deferred: HR-approved fixed question bank and AI résumé screening.
 
 ## Validation and limits
 

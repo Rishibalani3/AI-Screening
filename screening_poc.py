@@ -21,6 +21,9 @@ SCHEMA = "screening-session/0.3"
 BC_SCHEMA = "screening-session/0.4"
 WIRE_APIS = {"chat/completions", "responses"}
 NEXT_TOPIC = "[[NEXT_TOPIC]]"
+MAX_ANSWER_CHARS = 4000  # Longer answers are cut to keep model context and costs bounded.
+OPENING_REQUIRED = (f"Interview controller: an opening question is required for this topic. Ask one concise "
+                    f"question now and do not output {NEXT_TOPIC}.")
 TOPIC_TYPES = ("technical", "hr")
 # What each --mode plans. "mixed" labels each topic technical or hr and balances both.
 MODE_FOCUS = {
@@ -300,16 +303,138 @@ def directive(topic, index, total, step, follow_ups):
             f"evidence for this topic, output only {NEXT_TOPIC}.")
 
 
+def answered_count(session):
+    return sum(turn["answer"] is not None for turn in session["turns"])
+
+
 def fallback_review(session):
-    answers = sum(turn["answer"] is not None for turn in session["turns"])
+    answers = answered_count(session)
+    if answers == 0 and session["status"] in {"completed", "user_finished"}:
+        reason = "No answers were recorded, so no model review was generated. "
+    else:
+        reason = "Model review unavailable or pending; no assessment was generated. "
     return (
         "# Review summary\n\n"
         f"Interview mode: {session['mode']}\n\n"
         f"Session status: {session['status']}. {answers} answer(s) recorded across "
         f"{len(session['turns'])} question(s).\n\n"
-        "Model review unavailable or pending; no assessment was generated. "
-        "Review transcript.json manually, including any unanswered question.\n"
+        f"{reason}Review transcript.json manually, including any unanswered question.\n"
     )
+
+
+def opening_question(settings, messages, topic):
+    """Every topic gets an opening question, so NEXT_TOPIC is not honoured here.
+
+    The marker is removed; if nothing is left, the model is asked once more, then a generic question is used."""
+    question = call_model(settings, messages).replace(NEXT_TOPIC, "").strip()
+    if not question:
+        retry = messages + [{"role": "system", "content": OPENING_REQUIRED}]
+        question = call_model(settings, retry).replace(NEXT_TOPIC, "").strip()
+    return question or (f"Please describe one concrete example from your experience that relates to "
+                        f"{json.dumps(topic['name'], ensure_ascii=False)}.")
+
+
+def bc_remote_status(session, summary_error, review_path):
+    """Map the local outcome to the BC screening status: Skipped, Completed or Error."""
+    if session["status"] == "interrupted":
+        return "Skipped"
+    if session["status"] in {"completed", "user_finished"} and answered_count(session) == 0:
+        return "Skipped"  # done/exit before any answer: nothing to review.
+    if session["status"] in {"completed", "user_finished"} and not summary_error and review_path.is_file():
+        return "Completed"
+    return "Error"  # model, file or unexpected errors, a failed review, or a missing summary file
+
+
+def bc_error_message(exc, default):
+    """Show only the client's redacted BCError text; suppress details of every other exception."""
+    try:
+        from bc_client import BCError
+    except ImportError:
+        return default
+    return str(exc) if isinstance(exc, BCError) else default
+
+
+def bc_setup(session, bc_app_no):
+    """Mark the BC record In Progress before the interview. Failures only warn: the interview continues
+    locally and the final sync retries. Ctrl+C here skips the interview. Returns the client or None."""
+    bc_client = None
+    try:
+        from bc_client import BCClient
+        bc_client = BCClient.from_env()
+        if not bc_client.transcript_enabled:
+            print("\nNotice: BC_FIELD_TRANSCRIPT is not set, so the transcript stays local in poc_outputs/; "
+                  "only the summary and status are sent to Business Central.", file=sys.stderr)
+        record = bc_client.get_application(bc_app_no)
+        bc_client.patch_metadata(record, "In Progress", session["mode"], session["session_id"])
+    except KeyboardInterrupt:
+        session["status"] = "interrupted"
+        session["bc_sync"]["message"] = "Business Central setup was interrupted."
+        print("\nInterrupted during Business Central setup; the interview is skipped. "
+              "Press Ctrl+C again to skip the final Business Central update.", file=sys.stderr)
+        return bc_client
+    except ImportError:
+        session["bc_sync"]["message"] = "Business Central client could not be loaded."
+    except Exception as exc:
+        session["bc_sync"]["message"] = bc_error_message(exc, "Business Central setup failed.")
+    if session["bc_sync"].get("message"):
+        print(f"\nWarning: {session['bc_sync']['message']} The interview continues locally; "
+              "Business Central sync will be retried at the end.", file=sys.stderr)
+    return bc_client
+
+
+def mark_bc_error(bc_client, bc_app_no, mode, session_id):
+    """Best effort: set the BC status to Error so a record is never left In Progress.
+
+    Returns True only when BC accepted the update. A second Ctrl+C skips it."""
+    try:
+        if bc_client is None:
+            from bc_client import BCClient
+            bc_client = BCClient.from_env()
+        record = bc_client.get_application(bc_app_no)
+        bc_client.patch_metadata(record, "Error", mode, session_id)
+        return True
+    except (Exception, KeyboardInterrupt):
+        return False
+
+
+def sync_to_bc(session, review_path, bc_client, bc_app_no, remote_status):
+    """Upload the transcript (when configured) and the summary, then set the terminal status. Returns 0 or 1.
+
+    The record is re-read before every write because each write changes its ETag. The terminal status is
+    sent only after every upload succeeds. On any failure, or Ctrl+C, the record is marked Error (best
+    effort) and bc_sync records the outcome, including whether BC accepted the Error status."""
+    mode, session_id = session["mode"], session["session_id"]
+    transcript = "not_sent"
+    try:
+        if bc_client is None:
+            from bc_client import BCClient
+            bc_client = BCClient.from_env()
+        record = bc_client.get_application(bc_app_no)
+        if bc_client.transcript_enabled:
+            bc_client.put_transcript(record, bc_transcript_bytes(session))
+            transcript = "uploaded"
+            record = bc_client.get_application(bc_app_no)
+        else:
+            transcript = "local_only"
+        bc_client.put_summary(record, review_path.read_bytes())
+        record = bc_client.get_application(bc_app_no)
+        bc_client.patch_metadata(record, remote_status, mode, session_id)
+    except (Exception, KeyboardInterrupt) as exc:
+        if isinstance(exc, KeyboardInterrupt):
+            message = "Business Central sync was interrupted."
+            print("\nBusiness Central sync interrupted; marking the record as Error "
+                  "(press Ctrl+C again to skip)...", file=sys.stderr)
+        else:
+            message = bc_error_message(exc, "Business Central sync failed; details were suppressed.")
+        written = mark_bc_error(bc_client, bc_app_no, mode, session_id)
+        session["bc_sync"] = {"status": "error", "message": message, "attempted_status": remote_status,
+                              "transcript": transcript, "error_status_written": written}
+        note = "" if written else " The record status could not be set to Error; check it in Business Central."
+        print(f"\nBusiness Central sync failed: {message}{note}", file=sys.stderr)
+        return 1
+    session["bc_sync"] = {"status": "synced", "remote_status": remote_status, "transcript": transcript,
+                          "synced_at_utc": datetime.now(timezone.utc).isoformat()}
+    return 0
 
 
 def run_interview(role, path, resume, settings, topic_count, follow_ups, mode, bc_app_no=None):
@@ -337,28 +462,15 @@ def run_interview(role, path, resume, settings, topic_count, follow_ups, mode, b
     save_text(review_path, fallback_review(session))
     bc_client = None
     if bc_app_no:
-        try:
-            from bc_client import BCClient
-            bc_client = BCClient.from_env()
-            record = bc_client.get_application(bc_app_no)
-            bc_client.patch_metadata(record, "In Progress", mode, session_id)
-        except (ImportError, OSError, ValueError) as exc:
-            session["bc_sync"] = {"status": "pending", "message": "Business Central setup could not be loaded."}
-        except Exception as exc:
-            # The client exposes only redacted BCError messages. Keep local interview work available.
-            from bc_client import BCError
-            if isinstance(exc, BCError):
-                session["bc_sync"] = {"status": "pending", "message": str(exc)}
-            else:
-                session["bc_sync"] = {"status": "pending", "message": "Business Central setup failed."}
-        if session["bc_sync"].get("message"):
-            print(f"\nWarning: {session['bc_sync']['message']} The interview continues locally; "
-                  "Business Central sync will be retried at the end.", file=sys.stderr)
+        bc_client = bc_setup(session, bc_app_no)
         save_transcript(folder, session)
     context = {"role": role, "resume": resume}
     exit_code = 0
     summary_error = False
+    pending_error = None  # A file or unexpected error, re-raised after the BC record is closed out.
     try:
+        if session["status"] != "in_progress":
+            raise KeyboardInterrupt  # Ctrl+C during Business Central setup: skip the interview.
         print("\nPlanning interview topics...", flush=True)
         plan_text = call_model(settings, [
             {"role": "system", "content": PLAN_PROMPT.format(count=topic_count, focus=MODE_FOCUS[mode])},
@@ -378,15 +490,19 @@ def run_interview(role, path, resume, settings, topic_count, follow_ups, mode, b
                 messages.append({"role": "system",
                                  "content": directive(topic, index, len(topics), step, follow_ups)})
                 print("\nAsking the model...", flush=True)
-                question = call_model(settings, messages)
-                if question.startswith(NEXT_TOPIC):
-                    break  # The model judged this topic covered; move to the next one.
+                if step == 0:
+                    question = opening_question(settings, messages, topic)
+                else:
+                    question = call_model(settings, messages)
+                    if NEXT_TOPIC in question:
+                        break  # The model judged this topic covered (marker anywhere); next topic.
                 messages.append({"role": "assistant", "content": question})
                 kind = "opening" if step == 0 else "follow_up"
                 session["turns"].append({"number": len(session["turns"]) + 1, "topic_id": topic["id"],
                                          "kind": kind, "question": question, "answer": None})
                 save_transcript(folder, session)
-                print(f"\nQ{len(session['turns'])} ({topic['name']}, {kind.replace('_', '-')}): {question}")
+                print(f"\nQ{len(session['turns'])} (Topic {index} of {len(topics)}: {topic['name']}, "
+                      f"{kind.replace('_', '-')}): {question}")
                 while True:
                     answer = input("You: ").strip()
                     if answer:
@@ -395,6 +511,11 @@ def run_interview(role, path, resume, settings, topic_count, follow_ups, mode, b
                 if answer.casefold() in {"done", "exit"}:
                     session["status"] = "user_finished"
                     break
+                if len(answer) > MAX_ANSWER_CHARS:
+                    print(f"Note: your answer was {len(answer):,} characters; only the first "
+                          f"{MAX_ANSWER_CHARS:,} are kept.")
+                    session["turns"][-1]["answer_truncated_from"] = len(answer)
+                    answer = answer[:MAX_ANSWER_CHARS]
                 session["turns"][-1]["answer"] = answer
                 save_transcript(folder, session)
                 messages.append({"role": "user", "content": answer})
@@ -410,15 +531,22 @@ def run_interview(role, path, resume, settings, topic_count, follow_ups, mode, b
         session["status"] = "model_error"
         session["error"] = str(exc)
         exit_code = 1
-    except OSError:
-        session["status"] = "file_error"
-        raise
-    finally:
-        session["ended_at_utc"] = datetime.now(timezone.utc).isoformat()
+    except Exception as exc:
+        # Keep going so an opted-in BC record is closed out as Error; the error is re-raised at the end.
+        session["status"] = "file_error" if isinstance(exc, OSError) else "unexpected_error"
+        pending_error = exc
+        exit_code = 1
+    session["ended_at_utc"] = datetime.now(timezone.utc).isoformat()
+    try:
         save_transcript(folder, session)
         save_text(review_path, fallback_review(session))
+    except OSError as exc:
+        pending_error = pending_error or exc
+        exit_code = 1
 
-    if session["status"] in {"user_finished", "completed"} and session["turns"]:
+    if session["status"] in {"user_finished", "completed"} and answered_count(session) == 0:
+        print("\nNo answers were recorded, so no review summary is generated.")
+    elif session["status"] in {"user_finished", "completed"} and pending_error is None:
         print("\nGenerating the review summary...", flush=True)
         try:
             review = call_model(settings, [
@@ -435,45 +563,27 @@ def run_interview(role, path, resume, settings, topic_count, follow_ups, mode, b
         except (KeyboardInterrupt, EOFError):
             print("\nSummary cancelled. Transcript and fallback summary are saved.")
             session["status"] = "interrupted"
-            save_transcript(folder, session)
-            save_text(review_path, fallback_review(session))
+        except OSError as exc:
+            pending_error = exc
+            summary_error = True
+            exit_code = 1
+        if session["status"] == "interrupted":
+            try:
+                save_transcript(folder, session)
+                save_text(review_path, fallback_review(session))
+            except OSError as exc:
+                pending_error = pending_error or exc
+                exit_code = 1
 
     if bc_app_no:
-        if session["status"] == "interrupted":
-            remote_status = "Skipped"
-        elif session["status"] == "model_error" or summary_error:
-            remote_status = "Error"
-        elif session["status"] in {"completed", "user_finished"} and review_path.is_file():
-            remote_status = "Completed"
-        else:
-            remote_status = "Error"
+        remote_status = bc_remote_status(session, summary_error, review_path)
+        exit_code = max(exit_code, sync_to_bc(session, review_path, bc_client, bc_app_no, remote_status))
         try:
-            if bc_client is None:
-                from bc_client import BCClient
-                bc_client = BCClient.from_env()
-            record = bc_client.get_application(bc_app_no)
-            bc_client.put_transcript(record, bc_transcript_bytes(session))
-            record = bc_client.get_application(bc_app_no)
-            bc_client.put_summary(record, review_path.read_bytes())
-            # Publish the terminal status only after both stream uploads succeed.
-            record = bc_client.get_application(bc_app_no)
-            bc_client.patch_metadata(record, remote_status, mode, session_id)
-            session["bc_sync"] = {"status": "synced"}
-        except Exception as exc:
-            try:
-                from bc_client import BCClient, BCError
-                if bc_client is None:
-                    bc_client = BCClient.from_env()
-                error_record = bc_client.get_application(bc_app_no)
-                bc_client.patch_metadata(error_record, "Error", mode, session_id)
-            except Exception:
-                pass
-            from bc_client import BCError
-            message = str(exc) if isinstance(exc, BCError) else "Business Central sync failed; details were suppressed."
-            session["bc_sync"] = {"status": "error", "message": message}
-            print(f"\nBusiness Central sync failed: {message}", file=sys.stderr)
-            exit_code = 1
-        save_transcript(folder, session)
+            save_transcript(folder, session)
+        except OSError as exc:
+            pending_error = pending_error or exc
+    if pending_error is not None:
+        raise pending_error  # main() reports file errors; BC has already been closed out above.
     print(f"\nSaved transcript: {folder / 'transcript.json'}\nSaved summary: {review_path}")
     return exit_code
 

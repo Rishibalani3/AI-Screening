@@ -20,6 +20,9 @@ FIELD_ENV_NAMES = {
     "mode": "BC_FIELD_MODE",
     "session_id": "BC_FIELD_SESSION_ID",
     "summary": "BC_FIELD_SUMMARY",
+}
+# Optional mappings: when unset, that data stays local and is never sent.
+OPTIONAL_FIELD_ENV_NAMES = {
     "transcript": "BC_FIELD_TRANSCRIPT",
 }
 
@@ -82,6 +85,8 @@ class BCConfig:
             raise BCError("BC_API_ROUTE contains unsupported characters.")
 
         fields = {key: values.get(env_name, "").strip() for key, env_name in FIELD_ENV_NAMES.items()}
+        fields.update({key: values.get(env_name, "").strip() for key, env_name in OPTIONAL_FIELD_ENV_NAMES.items()
+                       if values.get(env_name, "").strip()})
         if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) for value in fields.values()):
             raise BCError("Business Central field environment variables must contain JSON property names only.")
 
@@ -202,6 +207,11 @@ class BCClient:
     @classmethod
     def from_env(cls, environ=None):
         return cls(BCConfig.from_env(environ))
+
+    @property
+    def transcript_enabled(self):
+        """True when BC_FIELD_TRANSCRIPT maps a transcript stream; otherwise the transcript stays local."""
+        return "transcript" in self.config.fields
 
     def _read_request(self, method, url, data=None, headers=None):
         request_headers = dict(headers or {})
@@ -371,6 +381,8 @@ class BCClient:
         self._put_stream(record, "summary", summary_bytes)
 
     def put_transcript(self, record, transcript_bytes):
+        if not self.transcript_enabled:
+            raise BCError("Transcript upload is not configured (BC_FIELD_TRANSCRIPT is unset); upload was skipped.")
         self._put_stream(record, "transcript", transcript_bytes)
 
     def _put_stream(self, record, field_key, content):

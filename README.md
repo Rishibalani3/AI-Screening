@@ -55,7 +55,10 @@ First, one planning call picks up to `--topics` distinct role-relevant topics fr
 resume (default 3), each with its resume evidence. The script then asks one opening
 question per topic (a concrete situation: what, how, result) and up to `--follow-ups`
 follow-ups (default 1) that probe one detail. The model may skip a topic's remaining
-follow-ups when the answer already covers it. Defaults give at most 6 questions.
+follow-ups when the answer already covers it (the `[[NEXT_TOPIC]]` marker anywhere in
+a follow-up reply). Every topic still gets its opening question: a marker in an
+opening reply is removed. If nothing is left, the script asks the model once more,
+then falls back to a generic opening question. Defaults give at most 6 questions.
 If the plan is unusable, the script continues with generic topics.
 
 ### Interview modes (`--mode`)
@@ -75,8 +78,13 @@ no "culture fit" judgments in the review.
 python .\screening_poc.py --role "<Role title>" --resume ".\test_resumes\<synthetic_resume>.md" --mode hr --topics 3 --follow-ups 1
 ```
 
-Answer one question at a time. Blank answers are re-prompted. Type `done` or `exit`
-to finish early and request a summary.
+Answer one question at a time. Each question shows its progress, for example
+`Q4 (Topic 2 of 3: <topic>, follow-up)` (Topic X of Y). Blank answers are re-prompted.
+Answers longer than 4,000 characters are cut to the first 4,000 characters, with a
+notice; the turn records the original length in `answer_truncated_from`. Type `done`
+or `exit` to finish early and request a summary. If you finish with no answers
+recorded, no review model call is made, `summary.md` explains that there was no
+review, and a Business Central run maps it to `Skipped`.
 Ctrl+C or end-of-input saves recorded progress with a fallback summary, without
 another model request. Answers are single-line in this lightweight POC.
 
@@ -90,7 +98,8 @@ another model request. Answers are single-line in this lightweight POC.
   `screening-session/0.3`) holds `mode`, `job.title`, `candidate.resume_file` (file
   name only) and `candidate.resume_text`, `plan.topics[]` (`id`, `name`, `type`
   = `technical`/`hr`, `resume_evidence`, `why_relevant`), and `turns[]` (`number`,
-  `topic_id`, `kind`, `question`, `answer`), plus model, wire API and status. Readers of
+  `topic_id`, `kind`, `question`, `answer`, and `answer_truncated_from` only when an
+  answer was cut), plus model, wire API and status. Readers of
   older `0.2` transcripts can treat a missing `mode`/`type` as `technical`. A last
   unanswered question remains in the transcript. `summary.md` starts with
   `Interview mode: <mode>`, then a model review of at most 220 words in three
@@ -114,7 +123,7 @@ Standalone runs keep the `screening-session/0.3` transcript schema. Add
 `screening-session/0.4` and adds a session GUID. The adapter uses Entra
 client-credentials authentication, updates status and metadata, then uploads
 the transcript JSON (with the application number, but without résumé text or
-local sync state) and the local `summary.md` bytes to that application record. Use synthetic candidate data and an approved
+local sync state) when `BC_FIELD_TRANSCRIPT` is set, and the local `summary.md` bytes to that application record. Use synthetic candidate data and an approved
 non-production environment only.
 
 Set the integration configuration in the current PowerShell process. These
@@ -133,7 +142,7 @@ $env:BC_FIELD_STATUS = '<status-json-property>'
 $env:BC_FIELD_MODE = '<mode-json-property>'
 $env:BC_FIELD_SESSION_ID = '<session-guid-json-property>'
 $env:BC_FIELD_SUMMARY = '<summary-stream-json-property>'
-$env:BC_FIELD_TRANSCRIPT = '<transcript-stream-json-property>'
+$env:BC_FIELD_TRANSCRIPT = '<transcript-stream-json-property>'   # optional; unset keeps the transcript local
 
 python .\screening_poc.py --role "<Role title>" --resume ".\test_resumes\<synthetic_resume>.md" --bc-app-no "<application-number>"
 ```
@@ -154,8 +163,15 @@ verification against published metadata and an approved sandbox before relying
 on the adapter.
 
 `done`/`exit` or normal completion with a saved summary maps to `Completed`;
-Ctrl+C/EOF maps to `Skipped`; model and BC errors map to `Error`. BC errors leave
+`done`/`exit` with no answers recorded maps to `Skipped` (no review call);
+Ctrl+C/EOF maps to `Skipped`; model, file and BC errors map to `Error`. BC errors leave
 the local transcript and summary available and return a failure exit code.
+If the final sync fails or is interrupted with Ctrl+C, the script tries once to
+set the record to `Error` (press Ctrl+C again to skip that), so a record is not
+left `In Progress`. `transcript.json` then records `bc_sync` with the redacted
+message, `attempted_status`, `transcript` (`uploaded`, `local_only` or
+`not_sent`) and `error_status_written`. When `BC_FIELD_TRANSCRIPT` is unset, a
+notice prints before the interview, and only the summary and status are sent.
 Standalone runs do not contact Business Central.
 
 ## Scope and validation
@@ -176,12 +192,15 @@ Local checks (standard library, fake model server, no network, synthetic data):
 python -m unittest -v test_screening_poc
 ```
 
-They cover the topic plan and follow-up limits, the review layout and its guardrail
+They cover the topic plan and follow-up limits, the zero-answer exit, `[[NEXT_TOPIC]]`
+handling on openings and mid-text, the 4,000-character answer cap, `Topic X of Y`
+progress, the review layout and its guardrail
 wording, all three `--mode` values (topic types, question styles, guardrail text,
 summary line, fallback topics) and an invalid mode, both wire APIs and key headers,
 early finish, interruption, file/PDF/configuration errors, redirects and 401s.
 Fake BC server cases cover lookup, conditional metadata updates, transcript and
-summary stream uploads, status mapping (including Ctrl+C → `Skipped`), missing media metadata,
+summary stream uploads, the optional transcript field, status mapping (including Ctrl+C → `Skipped`),
+Ctrl+C or file errors during sync and setup, a partial-sync conflict, missing media metadata,
 redirects, redacted errors and local-output preservation. These mocks do not
 verify actual Business Central behavior. PDF checks run only when `pypdf` is
 installed. Coverage is not measured.

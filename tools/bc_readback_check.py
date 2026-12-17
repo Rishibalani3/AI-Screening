@@ -30,6 +30,9 @@ def main():
         print("mode:       ", entity.get(fields["mode"]), "| local:", local.get("mode"))
         print("session id matches local:", str(entity.get(fields["session_id"])).lower() == str(local.get("session_id")).lower())
         for key in ("transcript", "summary"):
+            if key not in fields:  # BC_FIELD_TRANSCRIPT is optional; unset keeps the transcript local only.
+                print(f"{key}: not configured (kept local only)")
+                continue
             link = entity.get(fields[key] + "@odata.mediaReadLink")
             url = bc_client._resolve_odata_link(link or "", client.service_url, client.config.api_base)
             if not url:

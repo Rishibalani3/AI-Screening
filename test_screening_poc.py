@@ -40,7 +40,8 @@ PLAN = {"topics": [
 
 
 class FakeModel(BaseHTTPRequestHandler):
-    """OpenAI-compatible stand-in. `mode`: normal | next_topic | bad_plan | redirect | unauthorized."""
+    """OpenAI-compatible stand-in. `mode`: normal | next_topic | always_marker | opening_marker_retry |
+    marker_text | bad_plan | redirect | unauthorized | review_unauthorized."""
 
     calls = []
     mode = "normal"
@@ -75,6 +76,16 @@ class FakeModel(BaseHTTPRequestHandler):
             text = REVIEW_TEXT
         elif self.mode == "next_topic" and "follow-up" in last:
             text = "[[NEXT_TOPIC]]"
+        elif self.mode == "always_marker":
+            text = "[[NEXT_TOPIC]]"  # Even for openings and the opening retry.
+        elif self.mode == "opening_marker_retry" and "opening question is required" not in last:
+            text = "[[NEXT_TOPIC]]" if "opening question" in last else "Tell me about a concrete example?"
+        elif self.mode == "opening_marker_retry":
+            text = "What did you change, and why?"  # Answer to the one opening retry.
+        elif self.mode == "marker_text" and "opening question" in last:
+            text = "[[NEXT_TOPIC]] Tell me about a concrete example?"
+        elif self.mode == "marker_text":
+            text = "That answer already covers the topic. [[NEXT_TOPIC]]"
         else:
             text = "Tell me about a concrete example?"
         if self.path.endswith("/responses"):
@@ -210,6 +221,11 @@ class FakeBusinessCentral(BaseHTTPRequestHandler):
                 "if_match": self.headers.get("If-Match"),
                 "content_type": self.headers.get("Content-Type"), "stream": stream, "content": body,
             })
+            if self.mode == "summary_conflict" and stream == "summaryStream":
+                self.send_response(412)  # The record changed between the lookup and this upload.
+                self.end_headers()
+                self.wfile.write(b"synthetic provider detail")
+                return
             self.send_response(204)
             self.end_headers()
             return
@@ -296,6 +312,41 @@ class ScreeningPocTests(unittest.TestCase):
             "BC_FIELD_TRANSCRIPT": "transcriptStream",
         }
 
+    def run_in_process(self, input_effect, environment=None):
+        """Run one BC opt-in interview in this process, so tests can patch input() and the BC client.
+
+        Returns (exit code or raised exception, transcript, summary)."""
+        import screening_poc
+
+        environment = {
+            **(environment or self.bc_environment()),
+            "POC_API_BASE": self.base,
+            "POC_MODEL": "test-model",
+            "POC_API_KEY": "test-key-123",
+        }
+        result = None
+        with patch.dict(os.environ, environment, clear=False):
+            for name in [k for k in os.environ if k.startswith(("POC_", "BC_")) and k not in environment]:
+                del os.environ[name]  # Ignore the owner's real settings; patch.dict restores them.
+            settings = screening_poc.model_settings("test-model")
+            with patch.object(screening_poc, "ROOT", self.tmp):
+                with patch("builtins.input", side_effect=input_effect):
+                    try:
+                        result = screening_poc.run_interview(
+                            "Junior Analyst", RESUME, RESUME.read_text(encoding="utf-8"),
+                            settings, 3, 1, "technical", FakeBusinessCentral.application_no,
+                        )
+                    except Exception as exc:  # The test inspects re-raised file errors.
+                        result = exc
+        transcripts = list((self.tmp / "poc_outputs").glob("*/transcript.json"))
+        self.assertEqual(len(transcripts), 1)
+        transcript = json.loads(transcripts[0].read_text(encoding="utf-8"))
+        summary = transcripts[0].with_name("summary.md").read_text(encoding="utf-8")
+        return result, transcript, summary
+
+    def bc_calls(self, method):
+        return [call for call in FakeBusinessCentral.calls if call["method"] == method]
+
     def test_save_text_retries_transient_windows_replace_lock(self):
         import screening_poc
 
@@ -327,7 +378,11 @@ class ScreeningPocTests(unittest.TestCase):
         self.assertEqual(transcript["version"], "v0.4-poc")
         from uuid import UUID
         UUID(transcript["session_id"])
-        self.assertEqual(transcript["bc_sync"]["status"], "synced")
+        sync = transcript["bc_sync"]
+        self.assertEqual((sync["status"], sync["remote_status"], sync["transcript"]),
+                         ("synced", "Completed", "uploaded"))
+        self.assertIn("synced_at_utc", sync)
+        self.assertNotIn("Notice: BC_FIELD_TRANSCRIPT", output)
         patches = [call for call in FakeBusinessCentral.calls if call["method"] == "PATCH"]
         uploads = [call for call in FakeBusinessCentral.calls if call["method"] == "STREAM"]
         self.assertEqual([call["payload"]["syncStatus"] for call in patches],
@@ -456,27 +511,7 @@ class ScreeningPocTests(unittest.TestCase):
         self.assertEqual(patches[-1]["payload"]["syncStatus"], "Skipped")
 
     def test_bc_keyboard_interrupt_maps_to_skipped_and_preserves_fallback(self):
-        import screening_poc
-
-        environment = {
-            **self.bc_environment(),
-            "POC_API_BASE": self.base,
-            "POC_MODEL": "test-model",
-            "POC_API_KEY": "test-key-123",
-        }
-        with patch.dict(os.environ, environment, clear=False):
-            settings = screening_poc.model_settings("test-model")
-            with patch.object(screening_poc, "ROOT", self.tmp):
-                with patch("builtins.input", side_effect=KeyboardInterrupt):
-                    code = screening_poc.run_interview(
-                        "Junior Analyst", RESUME, RESUME.read_text(encoding="utf-8"),
-                        settings, 3, 1, "technical", FakeBusinessCentral.application_no,
-                    )
-
-        transcripts = list((self.tmp / "poc_outputs").glob("*/transcript.json"))
-        self.assertEqual(len(transcripts), 1)
-        transcript = json.loads(transcripts[0].read_text(encoding="utf-8"))
-        summary = transcripts[0].with_name("summary.md").read_text(encoding="utf-8")
+        code, transcript, summary = self.run_in_process(KeyboardInterrupt)
         self.assertEqual(code, 0)
         self.assertEqual(transcript["status"], "interrupted")
         self.assertIn("Review transcript.json manually", summary)
@@ -487,6 +522,120 @@ class ScreeningPocTests(unittest.TestCase):
         self.assertEqual([call["stream"] for call in uploads], ["transcriptStream", "summaryStream"])
         self.assertEqual(json.loads(uploads[0]["content"])["status"], "interrupted")
         self.assertEqual(uploads[1]["content"].decode("utf-8").replace("\r\n", "\n"), summary)
+
+    def test_bc_ctrl_c_during_sync_marks_error_and_records_it(self):
+        from bc_client import BCClient
+
+        with patch.object(BCClient, "put_summary", side_effect=KeyboardInterrupt):
+            code, transcript, summary = self.run_in_process(lambda prompt: "My synthetic answer.")
+        self.assertEqual(code, 1)
+        self.assertEqual(transcript["status"], "completed")
+        self.assertIn("## Quick takeaway", summary)
+        self.assertEqual(transcript["bc_sync"], {
+            "status": "error", "message": "Business Central sync was interrupted.",
+            "attempted_status": "Completed", "transcript": "uploaded", "error_status_written": True,
+        })
+        self.assertEqual([call["payload"]["syncStatus"] for call in self.bc_calls("PATCH")],
+                         ["In Progress", "Error"])
+        self.assertEqual([call["stream"] for call in self.bc_calls("STREAM")], ["transcriptStream"])
+
+    def test_bc_second_ctrl_c_skips_error_status_and_says_so(self):
+        from bc_client import BCClient
+
+        original_patch = BCClient.patch_metadata
+
+        def interrupt_error_status(client, record, status, mode, session_id):
+            if status == "Error":
+                raise KeyboardInterrupt
+            return original_patch(client, record, status, mode, session_id)
+
+        with patch.object(BCClient, "put_summary", side_effect=KeyboardInterrupt):
+            with patch.object(BCClient, "patch_metadata", new=interrupt_error_status):
+                code, transcript, summary = self.run_in_process(lambda prompt: "My synthetic answer.")
+        self.assertEqual(code, 1)
+        self.assertEqual(transcript["bc_sync"]["status"], "error")
+        self.assertIs(transcript["bc_sync"]["error_status_written"], False)
+        self.assertEqual([call["payload"]["syncStatus"] for call in self.bc_calls("PATCH")], ["In Progress"])
+
+    def test_bc_summary_conflict_after_transcript_marks_error(self):
+        FakeBusinessCentral.mode = "summary_conflict"
+        code, output, transcript, summary = self.run_poc(
+            "--bc-app-no", FakeBusinessCentral.application_no, **self.bc_environment())
+        self.assertEqual(code, 1, output)
+        self.assertIn("HTTP 412", output)
+        self.assertNotIn("synthetic provider detail", output)
+        self.assertIn("## Quick takeaway", summary)
+        sync = transcript["bc_sync"]
+        self.assertEqual((sync["status"], sync["attempted_status"], sync["transcript"], sync["error_status_written"]),
+                         ("error", "Completed", "uploaded", True))
+        self.assertIn("HTTP 412", sync["message"])
+        self.assertEqual([call["stream"] for call in self.bc_calls("STREAM")], ["transcriptStream", "summaryStream"])
+        self.assertEqual([call["payload"]["syncStatus"] for call in self.bc_calls("PATCH")],
+                         ["In Progress", "Error"])
+
+    def test_bc_file_error_closes_out_record_then_reraises(self):
+        code, transcript, summary = self.run_in_process(OSError("synthetic disk error"))
+        self.assertIsInstance(code, OSError)
+        self.assertEqual(transcript["status"], "file_error")
+        self.assertIn("Review transcript.json manually", summary)
+        self.assertEqual(transcript["bc_sync"]["status"], "synced")
+        self.assertEqual(transcript["bc_sync"]["remote_status"], "Error")
+        self.assertEqual([call["payload"]["syncStatus"] for call in self.bc_calls("PATCH")],
+                         ["In Progress", "Error"])
+        self.assertFalse(any("Write a scannable review" in json.dumps(call["body"]) for call in FakeModel.calls))
+
+    def test_bc_ctrl_c_during_setup_skips_interview_and_marks_skipped(self):
+        from bc_client import BCClient
+
+        original_get = BCClient.get_application
+        lookups = []
+
+        def interrupt_first_lookup(client, application_no):
+            lookups.append(application_no)
+            if len(lookups) == 1:
+                raise KeyboardInterrupt
+            return original_get(client, application_no)
+
+        with patch.object(BCClient, "get_application", new=interrupt_first_lookup):
+            code, transcript, summary = self.run_in_process(lambda prompt: "unused")
+        self.assertEqual(code, 0)
+        self.assertEqual(transcript["status"], "interrupted")
+        self.assertEqual(transcript["turns"], [])
+        self.assertEqual(FakeModel.calls, [])
+        self.assertEqual(transcript["bc_sync"]["status"], "synced")
+        self.assertEqual([call["payload"]["syncStatus"] for call in self.bc_calls("PATCH")], ["Skipped"])
+
+    def test_bc_transcript_field_is_optional_and_keeps_transcript_local(self):
+        environment = self.bc_environment()
+        del environment["BC_FIELD_TRANSCRIPT"]
+        code, output, transcript, summary = self.run_poc(
+            "--bc-app-no", FakeBusinessCentral.application_no, **environment)
+        self.assertEqual(code, 0, output)
+        notice = output.find("Notice: BC_FIELD_TRANSCRIPT is not set")
+        self.assertGreaterEqual(notice, 0, output)
+        self.assertEqual(transcript["bc_sync"]["status"], "synced")
+        self.assertEqual(transcript["bc_sync"]["transcript"], "local_only")
+        self.assertEqual([call["stream"] for call in self.bc_calls("STREAM")], ["summaryStream"])
+        self.assertEqual([call["payload"]["syncStatus"] for call in self.bc_calls("PATCH")],
+                         ["In Progress", "Completed"])
+
+    def test_bc_config_transcript_mapping_is_optional_but_validated(self):
+        from bc_client import BCClient, BCError
+
+        environment = self.bc_environment()
+        del environment["BC_FIELD_TRANSCRIPT"]
+        client = BCClient.from_env(environment)
+        self.assertFalse(client.transcript_enabled)
+        self.assertNotIn("transcript", client.config.fields)
+        record = client.get_application(FakeBusinessCentral.application_no)
+        with self.assertRaises(BCError) as raised:
+            client.put_transcript(record, b"{}")
+        self.assertIn("BC_FIELD_TRANSCRIPT is unset", str(raised.exception))
+        self.assertEqual(self.bc_calls("STREAM"), [])
+
+        self.assertTrue(BCClient.from_env(self.bc_environment()).transcript_enabled)
+        with self.assertRaises(BCError):
+            BCClient.from_env({**self.bc_environment(), "BC_FIELD_TRANSCRIPT": "<transcript property>"})
 
     def test_bc_user_done_maps_to_completed(self):
         code, output, transcript, summary = self.run_poc(
@@ -536,13 +685,14 @@ class ScreeningPocTests(unittest.TestCase):
 
     def test_bc_missing_configuration_warns_before_interview(self):
         environment = self.bc_environment()
-        environment["BC_FIELD_TRANSCRIPT"] = ""
+        environment["BC_FIELD_SUMMARY"] = ""
         code, output, transcript, summary = self.run_poc(
             "--bc-app-no", FakeBusinessCentral.application_no, **environment)
         self.assertEqual(code, 1, output)
-        warning = output.find("Warning: Set the required Business Central environment variables: BC_FIELD_TRANSCRIPT.")
+        warning = output.find("Warning: Set the required Business Central environment variables: BC_FIELD_SUMMARY.")
         self.assertGreaterEqual(warning, 0, output)
         self.assertEqual(transcript["bc_sync"]["status"], "error")
+        self.assertIs(transcript["bc_sync"]["error_status_written"], False)
         self.assertFalse(any(call["method"] in {"STREAM", "PATCH"} for call in FakeBusinessCentral.calls))
 
     def test_bc_transcript_stream_fails_closed_without_media_link(self):
@@ -617,6 +767,144 @@ class ScreeningPocTests(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertEqual([x["kind"] for x in t["turns"]], ["opening"] * 3)
         self.assertEqual(t["status"], "completed")
+
+    def model_call_kinds(self):
+        kinds = []
+        for call in FakeModel.calls:
+            messages = call["body"].get("input") or call["body"].get("messages")
+            system = messages[0]["content"]
+            kinds.append("plan" if system.startswith("Plan") else
+                         "review" if system.startswith("Write a scannable review") else "question")
+        return kinds
+
+    def opening_retries(self):
+        import screening_poc
+        return [call for call in FakeModel.calls
+                if (call["body"].get("input") or call["body"].get("messages"))[-1]["content"]
+                == screening_poc.OPENING_REQUIRED]
+
+    # --- S2: zero-answer exit, NEXT_TOPIC handling, answer cap, topic progress ---
+
+    def test_s2_done_or_exit_with_zero_answers_skips_review(self):
+        for word in ("done", "exit"):
+            with self.subTest(word=word):
+                FakeModel.calls.clear()
+                code, output, t, summary = self.run_poc(answers=f"{word}\n")
+                self.assertEqual((code, t["status"]), (0, "user_finished"), output)
+                self.assertEqual(len(t["turns"]), 1)
+                self.assertIsNone(t["turns"][0]["answer"])
+                self.assertEqual(self.model_call_kinds(), ["plan", "question"])
+                self.assertIn("No answers were recorded, so no review summary is generated.", output)
+                self.assertNotIn("Generating the review summary", output)
+                self.assertIn("No answers were recorded, so no model review was generated.", summary)
+                self.assertNotIn("## Quick takeaway", summary)
+
+    def test_s2_bc_done_with_zero_answers_maps_to_skipped(self):
+        code, output, transcript, summary = self.run_poc(
+            "--bc-app-no", FakeBusinessCentral.application_no, answers="done\n", **self.bc_environment())
+        self.assertEqual(code, 0, output)
+        self.assertEqual(transcript["status"], "user_finished")
+        self.assertEqual((transcript["bc_sync"]["status"], transcript["bc_sync"]["remote_status"]),
+                         ("synced", "Skipped"))
+        self.assertEqual([call["payload"]["syncStatus"] for call in self.bc_calls("PATCH")],
+                         ["In Progress", "Skipped"])
+        self.assertEqual([call["stream"] for call in self.bc_calls("STREAM")], ["transcriptStream", "summaryStream"])
+        self.assertNotIn("review", self.model_call_kinds())
+
+    def test_s2_one_answer_then_done_still_reviews_and_completes(self):
+        code, output, transcript, summary = self.run_poc(
+            "--bc-app-no", FakeBusinessCentral.application_no,
+            answers="One synthetic answer.\nexit\n", **self.bc_environment())
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.model_call_kinds()[-1], "review")
+        self.assertEqual(transcript["bc_sync"]["remote_status"], "Completed")
+
+    def test_s2_remote_status_mapping(self):
+        import screening_poc
+
+        summary = self.tmp / "summary.md"
+        summary.write_text("synthetic", encoding="utf-8")
+        answered = [{"answer": "yes"}]
+        unanswered = [{"answer": None}]
+        cases = [
+            ("completed", answered, False, "Completed"),
+            ("user_finished", answered, False, "Completed"),
+            ("user_finished", unanswered, False, "Skipped"),
+            ("user_finished", [], False, "Skipped"),
+            ("interrupted", answered, False, "Skipped"),
+            ("completed", answered, True, "Error"),
+            ("model_error", answered, False, "Error"),
+            ("file_error", unanswered, False, "Error"),
+            ("unexpected_error", answered, False, "Error"),
+        ]
+        for status, turns, summary_error, expected in cases:
+            with self.subTest(status=status, turns=turns, summary_error=summary_error):
+                session = {"status": status, "turns": turns}
+                self.assertEqual(screening_poc.bc_remote_status(session, summary_error, summary), expected)
+        self.assertEqual(screening_poc.bc_remote_status(
+            {"status": "completed", "turns": answered}, False, self.tmp / "missing.md"), "Error")
+
+    def test_s2_next_topic_on_opening_is_ignored_and_retried_once(self):
+        FakeModel.mode = "opening_marker_retry"
+        code, output, t, _ = self.run_poc()
+        self.assertEqual((code, t["status"]), (0, "completed"), output)
+        self.assertEqual([x["kind"] for x in t["turns"]], ["opening", "follow_up"] * 3)
+        self.assertEqual([x["question"] for x in t["turns"] if x["kind"] == "opening"],
+                         ["What did you change, and why?"] * 3)
+        self.assertEqual(len(self.opening_retries()), 3)
+
+    def test_s2_marker_only_opening_falls_back_to_generic_question(self):
+        FakeModel.mode = "always_marker"
+        code, output, t, summary = self.run_poc()
+        self.assertEqual((code, t["status"]), (0, "completed"), output)
+        self.assertEqual([x["kind"] for x in t["turns"]], ["opening"] * 3)
+        self.assertEqual(t["turns"][0]["question"],
+                         'Please describe one concrete example from your experience that relates to "Data cleaning".')
+        self.assertFalse(any("[[NEXT_TOPIC]]" in x["question"] for x in t["turns"]))
+        self.assertEqual(len(self.opening_retries()), 3)  # Exactly one retry per topic.
+        self.assertEqual(self.model_call_kinds().count("question"), 9)  # opening + retry + follow-up, x3
+        self.assertIn("## Quick takeaway", summary)
+
+    def test_s2_next_topic_mid_text_strips_opening_and_skips_follow_up(self):
+        FakeModel.mode = "marker_text"
+        code, output, t, _ = self.run_poc("--follow-ups", "2")
+        self.assertEqual((code, t["status"]), (0, "completed"), output)
+        self.assertEqual([x["kind"] for x in t["turns"]], ["opening"] * 3)
+        self.assertEqual([x["question"] for x in t["turns"]], ["Tell me about a concrete example?"] * 3)
+        self.assertEqual(self.opening_retries(), [])
+        self.assertNotIn("covers the topic", output)
+
+    def test_s2_long_answer_is_capped_with_notice(self):
+        import screening_poc
+
+        long_answer = "x" * (screening_poc.MAX_ANSWER_CHARS + 500)
+        code, output, t, _ = self.run_poc(answers=long_answer + "\n" + ANSWERS)
+        self.assertEqual((code, t["status"]), (0, "completed"), output)
+        self.assertEqual(len(t["turns"][0]["answer"]), 4000)
+        self.assertEqual(t["turns"][0]["answer_truncated_from"], 4500)
+        self.assertIn("Note: your answer was 4,500 characters; only the first 4,000 are kept.", output)
+        self.assertTrue(all("answer_truncated_from" not in turn for turn in t["turns"][1:]))
+        self.assertFalse(any("x" * 4001 in json.dumps(call["body"]) for call in FakeModel.calls))
+
+    def test_s2_answer_at_the_limit_is_kept_whole(self):
+        code, output, t, _ = self.run_poc(answers="y" * 4000 + "\n" + ANSWERS)
+        self.assertEqual(len(t["turns"][0]["answer"]), 4000)
+        self.assertNotIn("answer_truncated_from", t["turns"][0])
+        self.assertNotIn("only the first", output)
+
+    def test_s2_progress_shows_topic_x_of_y(self):
+        code, output, t, _ = self.run_poc()
+        self.assertEqual(code, 0, output)
+        self.assertIn("Q1 (Topic 1 of 3: Data cleaning, opening): ", output)
+        self.assertIn("Q4 (Topic 2 of 3: Team communication, follow-up): ", output)
+        self.assertIn("Q6 (Topic 3 of 3: Testing, follow-up): ", output)
+
+    def test_s2_readme_documents_behaviors(self):
+        readme = (HERE / "README.md").read_text(encoding="utf-8")
+        for phrase in ("Topic X of Y", "4,000 characters", "answer_truncated_from",
+                       "no answers", "no review", "opening question", "`Skipped`"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, readme)
 
     def test_unusable_plan_falls_back_to_one_generic_topic(self):
         FakeModel.mode = "bad_plan"

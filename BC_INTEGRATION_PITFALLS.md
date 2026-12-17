@@ -20,6 +20,7 @@
 - **Symptom:** `Business Central sync failed: Set the required Business Central environment variables: BC_FIELD_TRANSCRIPT.` appears after the interview ends.
 - **Cause:** the startup BC check failed, but its message was only stored in `transcript.json`, not printed.
 - **Fix:** a `Warning: ...` line now prints before Q1.
+- **Since S1:** `BC_FIELD_TRANSCRIPT` is optional. If it is unset, the transcript stays local and a notice prints before Q1.
 - **Catch early:** if you add a new required `BC_*` variable, add it to the README example, the test `bc_environment()` helper and the owner's run script together. Mention it to the owner in the same change.
 
 ### 2. A placeholder copied literally into the environment
@@ -70,5 +71,5 @@
 ## Still open
 
 - Confirm the narrow BC permission set alone is enough (the app registration's actual permissions are unknown).
-- Test recovery when a sync fails partway, for example after the transcript upload and before the summary.
-- Optional: a command to sync an already-saved run without redoing the interview.
+- Test recovery in the sandbox when a sync fails partway, for example after the transcript upload and before the summary. Since S1 the mocks cover it: the record is marked `Error`, and `bc_sync.transcript` and `error_status_written` show how far the sync got.
+- A command to sync an already-saved run without redoing the interview: planned as `--bc-resync` in S3.

@@ -24,7 +24,30 @@ FIELD_ENV_NAMES = {
 # Optional mappings: when unset, that data stays local and is never sent.
 OPTIONAL_FIELD_ENV_NAMES = {
     "transcript": "BC_FIELD_TRANSCRIPT",
+    "sync_message": "BC_FIELD_SYNC_MESSAGE",
 }
+SYNC_MESSAGE_LIMIT = 250  # Matches the Text[250] sync message field in the BC extension.
+_GUID = re.compile(r"\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?")
+_URL = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://\S+")
+_BEARER = re.compile(r"(?i)\bbearer\s+\S+")
+
+
+def safe_sync_message(text, secrets=()):
+    """One-line, redacted text of at most SYNC_MESSAGE_LIMIT characters for the BC sync message field.
+
+    Defence in depth: callers already pass redacted messages, but secrets, bearer tokens, URLs and GUIDs
+    (tenant, company or client IDs) are masked again, and control characters and stack-trace lines are
+    collapsed to spaces."""
+    text = " ".join(str(text or "").split())
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "<redacted>")
+    text = _BEARER.sub("Bearer <redacted>", text)
+    text = _URL.sub("<url>", text)
+    text = _GUID.sub("<id>", text)
+    if len(text) > SYNC_MESSAGE_LIMIT:
+        text = text[:SYNC_MESSAGE_LIMIT - 3].rstrip() + "..."
+    return text
 
 
 class BCError(Exception):
@@ -374,13 +397,21 @@ class BCClient:
         stored = str(record.entity.get(fields["session_id"]) or "").strip().strip("{}").lower()
         return stored != str(session_id).strip().strip("{}").lower()
 
-    def patch_metadata(self, record, status, mode, session_id):
+    @property
+    def sync_message_enabled(self):
+        """True when BC_FIELD_SYNC_MESSAGE maps the sync message field; otherwise no message is sent."""
+        return "sync_message" in self.config.fields
+
+    def patch_metadata(self, record, status, mode, session_id, sync_message=None):
+        """Conditional metadata PATCH. sync_message ("" clears it) is sent only when the field is mapped."""
         fields = self.config.fields
         payload = {
             fields["status"]: status,
             fields["mode"]: mode,
             fields["session_id"]: str(session_id),
         }
+        if self.sync_message_enabled and sync_message is not None:
+            payload[fields["sync_message"]] = safe_sync_message(sync_message, (self.config.client_secret,))
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self._api_request("PATCH", record.entity_url, data, {
             "Content-Type": "application/json; charset=utf-8",

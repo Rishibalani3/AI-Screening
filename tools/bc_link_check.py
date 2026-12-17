@@ -54,6 +54,9 @@ def main():
     entity = records[0]
     print("record key returned:  ", entity.get(field) == app_no)
     print("has @odata.etag:      ", bool(entity.get("@odata.etag")), "| ETag header:", bool(headers.get("ETag")))
+    # Property names and JSON types only (never values), to copy the published shape into the fake server.
+    shape = {key: type(value).__name__ for key, value in entity.items() if "@odata." not in key}
+    print("properties (type only):", ", ".join(f"{key}:{kind}" for key, kind in sorted(shape.items())))
     for key in sorted(entity):
         if key.startswith("@odata.") or "@odata." in key:
             if key.endswith(("etag", "Etag")):

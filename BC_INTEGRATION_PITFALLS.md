@@ -73,6 +73,11 @@
 - **Fix (S3):** the run stops before the interview (and again before the final writes) when the record is `Completed` for another or an unknown session. `--bc-overwrite` is the explicit opt-in. A blocked run writes nothing, not even `Error`.
 - **Catch early:** if a run says it was blocked, read the record (`tools/bc_readback_check.py`) before using `--bc-overwrite`.
 
+### 10. Sync note and timestamp fields (S4)
+- **Shape:** both are plain string properties. The timestamp carries a `DateTimeOffset` type annotation and reads `0001-01-01T00:00:00Z` until the status first changes.
+- **Rule:** never map or send the timestamp, because it is read-only and set by the extension when the status changes. A status-preserving write does not move it.
+- **Catch early:** if `bc_link_check.py` does not list the note property after an AL change, the extension was not republished (see pitfall 7).
+
 ## Still open
 
 - Confirm the narrow BC permission set alone is enough (the app registration's actual permissions are unknown).

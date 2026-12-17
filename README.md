@@ -143,6 +143,7 @@ $env:BC_FIELD_MODE = '<mode-json-property>'
 $env:BC_FIELD_SESSION_ID = '<session-guid-json-property>'
 $env:BC_FIELD_SUMMARY = '<summary-stream-json-property>'
 $env:BC_FIELD_TRANSCRIPT = '<transcript-stream-json-property>'   # optional; unset keeps the transcript local
+$env:BC_FIELD_SYNC_MESSAGE = '<sync-message-json-property>'      # optional; unset sends no sync message
 
 python .\screening_poc.py --role "<Role title>" --resume ".\test_resumes\<synthetic_resume>.md" --bc-app-no "<application-number>"
 ```
@@ -173,6 +174,16 @@ message, `attempted_status`, `transcript` (`uploaded`, `local_only` or
 `not_sent`) and `error_status_written`. When `BC_FIELD_TRANSCRIPT` is unset, a
 notice prints before the interview, and only the summary and status are sent.
 Standalone runs do not contact Business Central.
+
+Optional sync message: when `BC_FIELD_SYNC_MESSAGE` names the extension's text
+property, every status update also sends a short note. It is cleared (`""`) when
+the run starts and on `Completed` or `Skipped`. On `Error`, it holds the reason:
+a redacted sync failure (`Sync failed: ...`) or the local cause (`Model error: ...`,
+a failed review, or a file error). Notes are one line and at most 250 characters.
+Secrets, bearer tokens, URLs and GUIDs are masked again before sending, and no
+stack traces are sent. When the variable is unset, the update payload is unchanged.
+The extension's sync timestamp is read-only: Business Central sets it when the
+screening status changes, and the client never writes it.
 
 ### Rerun guard and resync (`--bc-overwrite`, `--bc-resync`)
 
@@ -236,7 +247,8 @@ early finish, interruption, file/PDF/configuration errors, redirects and 401s.
 Fake BC server cases cover lookup, conditional metadata updates, transcript and
 summary stream uploads, the optional transcript field, status mapping (including Ctrl+C → `Skipped`),
 Ctrl+C or file errors during sync and setup, a partial-sync conflict, the rerun guard and
-`--bc-overwrite`, `--bc-resync` (no model calls, bad run folders), missing media metadata,
+`--bc-overwrite`, `--bc-resync` (no model calls, bad run folders), the optional sync message
+(set, unset, cleared, capped and redacted), a lookup shaped like the masked sandbox response, missing media metadata,
 redirects, redacted errors and local-output preservation. These mocks do not
 verify actual Business Central behavior. PDF checks run only when `pypdf` is
 installed. Coverage is not measured.

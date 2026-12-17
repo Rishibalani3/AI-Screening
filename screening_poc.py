@@ -377,7 +377,7 @@ def bc_setup(session, bc_app_no, overwrite=False):
                 return bc_client
             print("\nNotice: --bc-overwrite is set; the earlier Completed screening on this application "
                   "will be replaced.", file=sys.stderr)
-        bc_client.patch_metadata(record, "In Progress", session["mode"], session["session_id"])
+        bc_client.patch_metadata(record, "In Progress", session["mode"], session["session_id"], "")  # Clear old note.
     except KeyboardInterrupt:
         session["status"] = "interrupted"
         session["bc_sync"]["message"] = "Business Central setup was interrupted."
@@ -394,16 +394,28 @@ def bc_setup(session, bc_app_no, overwrite=False):
     return bc_client
 
 
-def mark_bc_error(bc_client, bc_app_no, mode, session_id):
-    """Best effort: set the BC status to Error so a record is never left In Progress.
+def bc_error_reason(session):
+    """Safe, short reason for a run whose BC status is Error although the sync itself worked (BC sync message)."""
+    if session["status"] == "model_error":
+        return "Model error: " + str(session.get("error") or "the model request failed.")
+    if session.get("review") == "failed":
+        return "The review summary could not be generated; the fallback summary was uploaded."
+    if session["status"] == "file_error":
+        return "A local file error stopped the interview; check the local transcript."
+    if session["status"] == "unexpected_error":
+        return "An unexpected local error stopped the interview; check the local transcript."
+    return "The screening did not finish normally; check the local transcript."
 
-    Returns True only when BC accepted the update. A second Ctrl+C skips it."""
+
+def mark_bc_error(bc_client, bc_app_no, mode, session_id, message):
+    """Best effort: set the BC status to Error (with the redacted message, when mapped) so a record is never
+    left In Progress. Returns True only when BC accepted the update. A second Ctrl+C skips it."""
     try:
         if bc_client is None:
             from bc_client import BCClient
             bc_client = BCClient.from_env()
         record = bc_client.get_application(bc_app_no)
-        bc_client.patch_metadata(record, "Error", mode, session_id)
+        bc_client.patch_metadata(record, "Error", mode, session_id, message)
         return True
     except (Exception, KeyboardInterrupt):
         return False
@@ -436,7 +448,9 @@ def sync_to_bc(session, review_path, bc_client, bc_app_no, remote_status, overwr
             transcript = "local_only"
         bc_client.put_summary(record, review_path.read_bytes())
         record = bc_client.get_application(bc_app_no)
-        bc_client.patch_metadata(record, remote_status, mode, session_id)
+        # The sync message is cleared on Completed/Skipped and explains a local Error outcome.
+        note = bc_error_reason(session) if remote_status == "Error" else ""
+        bc_client.patch_metadata(record, remote_status, mode, session_id, note)
     except (Exception, KeyboardInterrupt) as exc:
         if isinstance(exc, KeyboardInterrupt):
             message = "Business Central sync was interrupted."
@@ -444,7 +458,7 @@ def sync_to_bc(session, review_path, bc_client, bc_app_no, remote_status, overwr
                   "(press Ctrl+C again to skip)...", file=sys.stderr)
         else:
             message = bc_error_message(exc, "Business Central sync failed; details were suppressed.")
-        written = mark_bc_error(bc_client, bc_app_no, mode, session_id)
+        written = mark_bc_error(bc_client, bc_app_no, mode, session_id, "Sync failed: " + message)
         session["bc_sync"] = {"status": "error", "message": message, "attempted_status": remote_status,
                               "transcript": transcript, "error_status_written": written, "source": source}
         note = "" if written else " The record status could not be set to Error; check it in Business Central."

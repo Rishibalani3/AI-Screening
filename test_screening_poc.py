@@ -114,6 +114,8 @@ class FakeBusinessCentral(BaseHTTPRequestHandler):
     # Record state: a metadata PATCH updates it, as real BC does, so the rerun guard sees earlier writes.
     remote_status = "Not Started"
     remote_session = "00000000-0000-0000-0000-000000000000"
+    remote_sync_note = ""
+    remote_synced_at = "0001-01-01T00:00:00Z"  # How BC serialises an empty DateTime.
 
     def log_message(self, *args):
         pass
@@ -157,7 +159,7 @@ class FakeBusinessCentral(BaseHTTPRequestHandler):
             return
         record_url = f"{self.collection_path}('APP-TEST-001')"
         edit_link = record_url
-        if self.mode == "relative_links":
+        if self.mode in {"relative_links", "sandbox_shape"}:
             edit_link = f"companies({self.company_id})/syntheticScreenings('APP-TEST-001')"
         elif self.mode == "absolute_normalized_links":
             company_path = f"companies({self.company_id})"
@@ -175,22 +177,35 @@ class FakeBusinessCentral(BaseHTTPRequestHandler):
             edit_link = record_url + "?unexpected=true"
         elif self.mode == "fragment_edit_link":
             edit_link = record_url + "#unexpected"
+        # Mirrors the masked sandbox lookup of 2026-12-17 with synthetic names (the real ones stay in local
+        # notes): six string properties; type annotations for the enum, GUID and DateTimeOffset; relative
+        # editLink/id; absolute stream edit/read links; no stream media ETag; no ETag header.
         entity = {
-            "applicationKey": self.application_no,
-            "syncStatus": FakeBusinessCentral.remote_status,
-            "screeningSessionGuid": FakeBusinessCentral.remote_session,
             "@odata.etag": 'W/"entity-1"',
             "@odata.editLink": edit_link,
+            "@odata.id": edit_link,
+            "@odata.type": "#Microsoft.NAV.syntheticScreening",
+            "applicationKey": self.application_no,
+            "syncStatus@odata.type": "#Microsoft.NAV.syntheticScreeningStatus",
+            "syncStatus": FakeBusinessCentral.remote_status,
+            "screeningMode": "",
+            "screeningSessionGuid@odata.type": "#Guid",
+            "screeningSessionGuid": FakeBusinessCentral.remote_session,
+            "syncNote": FakeBusinessCentral.remote_sync_note,
+            "lastSyncedAt@odata.type": "#DateTimeOffset",
+            "lastSyncedAt": FakeBusinessCentral.remote_synced_at,
         }
         for stream in ("summaryStream", "transcriptStream"):
-            if self.mode != "no_media_etag":
+            if self.mode not in {"no_media_etag", "sandbox_shape"}:
                 entity[stream + "@odata.mediaEtag"] = f'"{stream}-1"'
             if self.mode != "no_media_link":
                 entity[stream + "@odata.mediaEditLink"] = self.media_link(record_url, stream)
+                entity[stream + "@odata.mediaReadLink"] = self.media_link(record_url, stream)
         body = json.dumps({"value": [entity]}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
-        self.send_header("ETag", 'W/"entity-1"')
+        if self.mode != "sandbox_shape":
+            self.send_header("ETag", 'W/"entity-1"')
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -214,6 +229,8 @@ class FakeBusinessCentral(BaseHTTPRequestHandler):
             return record_url + f"/{stream}?unexpected=true"
         if self.mode == "fragment_media_link":
             return record_url + f"/{stream}#unexpected"
+        if self.mode == "sandbox_shape":
+            return f"http://127.0.0.1:{self.server.server_port}{record_url}/{stream}"  # Absolute, no /$value.
         return f"http://127.0.0.1:{self.server.server_port}{record_url}/{stream}/$value"
 
     def do_PATCH(self):
@@ -239,6 +256,13 @@ class FakeBusinessCentral(BaseHTTPRequestHandler):
             "method": "PATCH", "path": self.path, "if_match": self.headers.get("If-Match"),
             "payload": payload,
         })
+        if "lastSyncedAt" in payload:  # Read-only on the API page; BC rejects writes to it.
+            self.send_response(400)
+            self.end_headers()
+            return
+        if payload.get("syncStatus", FakeBusinessCentral.remote_status) != FakeBusinessCentral.remote_status:
+            FakeBusinessCentral.remote_synced_at = "2026-12-17T10:00:00Z"  # The page sets it on status change.
+        FakeBusinessCentral.remote_sync_note = payload.get("syncNote", FakeBusinessCentral.remote_sync_note)
         FakeBusinessCentral.remote_status = payload.get("syncStatus", FakeBusinessCentral.remote_status)
         FakeBusinessCentral.remote_session = payload.get("screeningSessionGuid", FakeBusinessCentral.remote_session)
         if self.mode == "completed_after_setup" and payload.get("syncStatus") == "In Progress":
@@ -284,6 +308,8 @@ class ScreeningPocTests(unittest.TestCase):
         FakeBusinessCentral.mode = "normal"
         FakeBusinessCentral.remote_status = "Not Started"
         FakeBusinessCentral.remote_session = "00000000-0000-0000-0000-000000000000"
+        FakeBusinessCentral.remote_sync_note = ""
+        FakeBusinessCentral.remote_synced_at = "0001-01-01T00:00:00Z"
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         shutil.copy(HERE / "screening_poc.py", self.tmp)  # Outputs go to the temp copy, not the repo.
@@ -580,10 +606,10 @@ class ScreeningPocTests(unittest.TestCase):
 
         original_patch = BCClient.patch_metadata
 
-        def interrupt_error_status(client, record, status, mode, session_id):
+        def interrupt_error_status(client, record, status, mode, session_id, sync_message=None):
             if status == "Error":
                 raise KeyboardInterrupt
-            return original_patch(client, record, status, mode, session_id)
+            return original_patch(client, record, status, mode, session_id, sync_message)
 
         with patch.object(BCClient, "put_summary", side_effect=KeyboardInterrupt):
             with patch.object(BCClient, "patch_metadata", new=interrupt_error_status):
@@ -1152,6 +1178,168 @@ class ScreeningPocTests(unittest.TestCase):
         readme = (HERE / "README.md").read_text(encoding="utf-8")
         for phrase in ("--bc-resync", "--bc-overwrite", "no model calls", "Completed for another",
                        "summary.md", "BC_FIELD_TRANSCRIPT"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, readme)
+
+    # --- S4: sandbox response shape and the optional BC_FIELD_SYNC_MESSAGE ---
+
+    def bc_environment_with_note(self):
+        return {**self.bc_environment(), "BC_FIELD_SYNC_MESSAGE": "syncNote"}
+
+    def notes(self):
+        return [(call["payload"]["syncStatus"], call["payload"].get("syncNote")) for call in self.bc_calls("PATCH")]
+
+    def test_s4_fake_lookup_matches_masked_sandbox_shape(self):
+        from bc_client import BCClient
+
+        FakeBusinessCentral.mode = "sandbox_shape"
+        client = BCClient.from_env(self.bc_environment())
+        result, headers = client._api_request(
+            "GET", client.collection_url + "?%24filter=applicationKey+eq+%27APP-TEST-001%27&%24top=2")
+        entity = result["value"][0]
+        self.assertIsNone(headers.get("ETag"))  # The sandbox sent no ETag header, only @odata.etag.
+        # Same structure as the masked 2026-12-17 lookup: six string properties ...
+        self.assertEqual({key: type(value).__name__ for key, value in entity.items() if "@odata." not in key}, {
+            "applicationKey": "str", "lastSyncedAt": "str", "screeningMode": "str",
+            "screeningSessionGuid": "str", "syncNote": "str", "syncStatus": "str"})
+        # ... and exactly these annotations (no stream media ETag).
+        self.assertEqual(sorted(key for key in entity if "@odata." in key), sorted([
+            "@odata.editLink", "@odata.etag", "@odata.id", "@odata.type", "syncStatus@odata.type",
+            "screeningSessionGuid@odata.type", "lastSyncedAt@odata.type",
+            "summaryStream@odata.mediaEditLink", "summaryStream@odata.mediaReadLink",
+            "transcriptStream@odata.mediaEditLink", "transcriptStream@odata.mediaReadLink"]))
+        self.assertEqual(entity["lastSyncedAt@odata.type"], "#DateTimeOffset")
+        self.assertEqual(entity["screeningSessionGuid@odata.type"], "#Guid")
+        self.assertEqual(entity["lastSyncedAt"], "0001-01-01T00:00:00Z")
+        relative = f"companies({FakeBusinessCentral.company_id})/syntheticScreenings('APP-TEST-001')"
+        self.assertEqual((entity["@odata.editLink"], entity["@odata.id"]), (relative, relative))
+        collection = urlsplit(client.collection_url).path
+        for stream in ("summaryStream", "transcriptStream"):
+            for kind in ("mediaEditLink", "mediaReadLink"):
+                link = urlsplit(entity[f"{stream}@odata.{kind}"])
+                self.assertEqual(link.scheme, "http")  # Absolute link, as in the sandbox.
+                self.assertEqual(link.path, collection + f"('APP-TEST-001')/{stream}")
+        record = client.get_application(FakeBusinessCentral.application_no)
+        self.assertEqual(urlsplit(record.entity_url).path, collection + "('APP-TEST-001')")
+        self.assertEqual(record.etag, 'W/"entity-1"')
+
+    def test_s4_sandbox_shape_end_to_end_with_sync_message(self):
+        FakeBusinessCentral.mode = "sandbox_shape"
+        code, output, transcript, summary = self.run_poc(
+            "--bc-app-no", FakeBusinessCentral.application_no, **self.bc_environment_with_note())
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.notes(), [("In Progress", ""), ("Completed", "")])
+        uploads = self.bc_calls("STREAM")
+        record_path = urlsplit(self.bc_calls("PATCH")[0]["path"]).path
+        self.assertEqual([call["path"] for call in uploads],
+                         [record_path + "/transcriptStream", record_path + "/summaryStream"])
+        self.assertTrue(all(call["if_match"] == 'W/"entity-1"'
+                            for call in self.bc_calls("PATCH") + uploads))  # Record ETag everywhere.
+        self.assertFalse(any("lastSyncedAt" in call["payload"] for call in self.bc_calls("PATCH")))
+        self.assertEqual(FakeBusinessCentral.remote_synced_at, "2026-12-17T10:00:00Z")
+        self.assertEqual(transcript["bc_sync"]["status"], "synced")
+
+    def test_s4_sync_message_unset_keeps_payload_unchanged(self):
+        code, output, transcript, _ = self.run_poc(
+            "--bc-app-no", FakeBusinessCentral.application_no, **self.bc_environment())
+        self.assertEqual(code, 0, output)
+        self.assertTrue(self.bc_calls("PATCH"))
+        for call in self.bc_calls("PATCH"):
+            self.assertEqual(set(call["payload"]), {"syncStatus", "screeningMode", "screeningSessionGuid"})
+
+    def test_s4_sync_failure_sends_redacted_note_then_success_clears_it(self):
+        FakeBusinessCentral.mode = "summary_conflict"
+        code, output, first, _ = self.run_poc(
+            "--bc-app-no", FakeBusinessCentral.application_no, **self.bc_environment_with_note())
+        self.assertEqual(code, 1, output)
+        status, note = self.notes()[-1]
+        self.assertEqual(status, "Error")
+        self.assertTrue(note.startswith("Sync failed: Business Central request failed (HTTP 412)."), note)
+        self.assertLessEqual(len(note), 250)
+        for leaked in ("synthetic provider detail", "synthetic-only", "mock-token", "http://", "Traceback"):
+            self.assertNotIn(leaked, note)
+        self.assertEqual(FakeBusinessCentral.remote_sync_note, note)
+
+        FakeBusinessCentral.mode = "normal"
+        FakeBusinessCentral.calls.clear()
+        code, output = self.run_resync("--bc-resync", str(self.latest_run_folder()),
+                                       **self.bc_environment_with_note())
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.notes(), [("Completed", "")])
+        self.assertEqual(FakeBusinessCentral.remote_sync_note, "")
+
+    def test_s4_local_error_outcomes_explain_the_error_status(self):
+        cases = [
+            ("unauthorized", "Model error: Model request failed (HTTP 401)."),
+            ("review_unauthorized", "The review summary could not be generated; the fallback summary was uploaded."),
+        ]
+        for model_mode, expected in cases:
+            with self.subTest(model_mode=model_mode):
+                FakeModel.mode = model_mode
+                FakeBusinessCentral.calls.clear()
+                code, output, transcript, _ = self.run_poc(
+                    "--bc-app-no", FakeBusinessCentral.application_no, **self.bc_environment_with_note())
+                self.assertEqual((code, transcript["bc_sync"]["status"]), (1, "synced"), output)
+                status, note = self.notes()[-1]
+                self.assertEqual(status, "Error")
+                self.assertTrue(note.startswith(expected), note)
+                self.assertNotIn("test-key-123", note)
+                self.assertNotIn("provider-only detail", note)
+
+    def test_s4_skipped_clears_the_note(self):
+        FakeBusinessCentral.remote_sync_note = "Sync failed: an older problem."
+        code, output, transcript, _ = self.run_poc(
+            "--bc-app-no", FakeBusinessCentral.application_no, answers="", **self.bc_environment_with_note())
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.notes(), [("In Progress", ""), ("Skipped", "")])
+        self.assertEqual(FakeBusinessCentral.remote_sync_note, "")
+
+    def test_s4_safe_sync_message_redacts_and_caps(self):
+        from bc_client import SYNC_MESSAGE_LIMIT, safe_sync_message
+
+        self.assertEqual(SYNC_MESSAGE_LIMIT, 250)
+        raw = ("Sync failed:\n  Traceback (most recent call last)\r\n\tBearer eyJsecret.token.value "
+               "https://login.example.invalid/tenant?x=1 {00000000-0000-0000-0000-000000000001} "
+               "synthetic-only " + "z" * 400)
+        note = safe_sync_message(raw, ("synthetic-only",))
+        self.assertEqual(len(note), 250)
+        self.assertTrue(note.endswith("..."))
+        for leaked in ("\n", "\r", "\t", "eyJsecret", "https://", "login.example", "00000000-", "synthetic-only"):
+            self.assertNotIn(leaked, note)
+        self.assertIn("Bearer <redacted>", note)
+        self.assertIn("<url>", note)
+        self.assertIn("<id>", note)
+        self.assertIn("<redacted>", note)
+        self.assertEqual(safe_sync_message(""), "")
+        self.assertEqual(safe_sync_message(None), "")
+        self.assertEqual(safe_sync_message("x" * 250), "x" * 250)
+
+    def test_s4_patch_metadata_caps_and_redacts_the_note(self):
+        from bc_client import BCClient
+
+        client = BCClient.from_env(self.bc_environment_with_note())
+        self.assertTrue(client.sync_message_enabled)
+        record = client.get_application(FakeBusinessCentral.application_no)
+        client.patch_metadata(record, "Error", "technical", "00000000-0000-0000-0000-0000000000bb",
+                              "Sync failed: synthetic-only " + "w" * 500)
+        note = self.bc_calls("PATCH")[-1]["payload"]["syncNote"]
+        self.assertLessEqual(len(note), 250)
+        self.assertNotIn("synthetic-only", note)  # The client secret is never echoed.
+
+    def test_s4_sync_message_mapping_is_optional_but_validated(self):
+        from bc_client import BCClient, BCError
+
+        self.assertFalse(BCClient.from_env(self.bc_environment()).sync_message_enabled)
+        with self.assertRaises(BCError):
+            BCClient.from_env({**self.bc_environment(), "BC_FIELD_SYNC_MESSAGE": "<sync message property>"})
+        client = BCClient.from_env(self.bc_environment())
+        record = client.get_application(FakeBusinessCentral.application_no)
+        client.patch_metadata(record, "Error", "technical", "00000000-0000-0000-0000-0000000000bb", "ignored")
+        self.assertNotIn("syncNote", self.bc_calls("PATCH")[-1]["payload"])
+
+    def test_s4_readme_documents_behaviors(self):
+        readme = (HERE / "README.md").read_text(encoding="utf-8")
+        for phrase in ("BC_FIELD_SYNC_MESSAGE", "250 characters", "cleared", "redacted", "read-only"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, readme)
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v0.3-poc: topic-planned terminal interview (technical, hr or mixed mode) with an OpenAI-compatible Chat Completions or Responses API."""
+"""v0.4-poc: local topic-planned interview with optional Business Central transcript and summary sync."""
 
 import argparse
 from datetime import datetime, timezone
@@ -9,13 +9,16 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 from urllib import error, parse, request
 from uuid import uuid4
 
 
 ROOT = Path(__file__).resolve().parent
 VERSION = "v0.3-poc"
+BC_VERSION = "v0.4-poc"
 SCHEMA = "screening-session/0.3"
+BC_SCHEMA = "screening-session/0.4"
 WIRE_APIS = {"chat/completions", "responses"}
 NEXT_TOPIC = "[[NEXT_TOPIC]]"
 TOPIC_TYPES = ("technical", "hr")
@@ -222,11 +225,25 @@ def call_model(settings, messages):
 def save_text(path, text):
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(text, encoding="utf-8")
-    temporary.replace(path)
+    for attempt in range(3):
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 2:
+                raise
+            time.sleep(0.05 * (attempt + 1))
 
 
 def save_transcript(folder, session):
     save_text(folder / "transcript.json", json.dumps(session, ensure_ascii=False, indent=2) + "\n")
+
+
+def bc_transcript_bytes(session):
+    """Transcript copy for Business Central: no resume text (BC holds the resume) and no local sync state."""
+    shared = {key: value for key, value in session.items() if key != "bc_sync"}
+    shared["candidate"] = {key: value for key, value in session["candidate"].items() if key != "resume_text"}
+    return (json.dumps(shared, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
 def clean(value, limit):
@@ -295,24 +312,52 @@ def fallback_review(session):
     )
 
 
-def run_interview(role, path, resume, settings, topic_count, follow_ups, mode):
+def run_interview(role, path, resume, settings, topic_count, follow_ups, mode, bc_app_no=None):
     started = datetime.now(timezone.utc)
     folder = ROOT / "poc_outputs" / (started.strftime("%Y%m%dT%H%M%SZ") + "_" + uuid4().hex[:8])
     folder.mkdir(parents=True)
     print(f"\nRole: {role}\nOutputs: {folder}\nType done or exit to finish. Ctrl+C also saves progress.")
+    session_id = str(uuid4()) if bc_app_no else None
     session = {
-        "schema": SCHEMA, "version": VERSION, "started_at_utc": started.isoformat(),
+        "schema": BC_SCHEMA if bc_app_no else SCHEMA,
+        "version": BC_VERSION if bc_app_no else VERSION,
+        "started_at_utc": started.isoformat(),
         "model": settings["model"], "wire_api": settings["wire"], "mode": mode, "status": "in_progress",
         "job": {"title": role},
         "candidate": {"resume_file": path.name, "resume_text": resume},
         "plan": {"source": None, "follow_ups_per_topic": follow_ups, "topics": []},
         "turns": [],
     }
+    if bc_app_no:
+        session["session_id"] = session_id
+        session["bc_application_no"] = bc_app_no
+        session["bc_sync"] = {"status": "pending"}
     save_transcript(folder, session)
     review_path = folder / "summary.md"
     save_text(review_path, fallback_review(session))
+    bc_client = None
+    if bc_app_no:
+        try:
+            from bc_client import BCClient
+            bc_client = BCClient.from_env()
+            record = bc_client.get_application(bc_app_no)
+            bc_client.patch_metadata(record, "In Progress", mode, session_id)
+        except (ImportError, OSError, ValueError) as exc:
+            session["bc_sync"] = {"status": "pending", "message": "Business Central setup could not be loaded."}
+        except Exception as exc:
+            # The client exposes only redacted BCError messages. Keep local interview work available.
+            from bc_client import BCError
+            if isinstance(exc, BCError):
+                session["bc_sync"] = {"status": "pending", "message": str(exc)}
+            else:
+                session["bc_sync"] = {"status": "pending", "message": "Business Central setup failed."}
+        if session["bc_sync"].get("message"):
+            print(f"\nWarning: {session['bc_sync']['message']} The interview continues locally; "
+                  "Business Central sync will be retried at the end.", file=sys.stderr)
+        save_transcript(folder, session)
     context = {"role": role, "resume": resume}
     exit_code = 0
+    summary_error = False
     try:
         print("\nPlanning interview topics...", flush=True)
         plan_text = call_model(settings, [
@@ -385,9 +430,50 @@ def run_interview(role, path, resume, settings, topic_count, follow_ups, mode):
             save_text(review_path, f"# Review summary\n\nInterview mode: {mode}\n\n{review}\n")
         except PocError as exc:
             print(f"Summary error: {exc} Transcript and fallback summary are saved.", file=sys.stderr)
+            summary_error = True
             exit_code = 1
         except (KeyboardInterrupt, EOFError):
             print("\nSummary cancelled. Transcript and fallback summary are saved.")
+            session["status"] = "interrupted"
+            save_transcript(folder, session)
+            save_text(review_path, fallback_review(session))
+
+    if bc_app_no:
+        if session["status"] == "interrupted":
+            remote_status = "Skipped"
+        elif session["status"] == "model_error" or summary_error:
+            remote_status = "Error"
+        elif session["status"] in {"completed", "user_finished"} and review_path.is_file():
+            remote_status = "Completed"
+        else:
+            remote_status = "Error"
+        try:
+            if bc_client is None:
+                from bc_client import BCClient
+                bc_client = BCClient.from_env()
+            record = bc_client.get_application(bc_app_no)
+            bc_client.put_transcript(record, bc_transcript_bytes(session))
+            record = bc_client.get_application(bc_app_no)
+            bc_client.put_summary(record, review_path.read_bytes())
+            # Publish the terminal status only after both stream uploads succeed.
+            record = bc_client.get_application(bc_app_no)
+            bc_client.patch_metadata(record, remote_status, mode, session_id)
+            session["bc_sync"] = {"status": "synced"}
+        except Exception as exc:
+            try:
+                from bc_client import BCClient, BCError
+                if bc_client is None:
+                    bc_client = BCClient.from_env()
+                error_record = bc_client.get_application(bc_app_no)
+                bc_client.patch_metadata(error_record, "Error", mode, session_id)
+            except Exception:
+                pass
+            from bc_client import BCError
+            message = str(exc) if isinstance(exc, BCError) else "Business Central sync failed; details were suppressed."
+            session["bc_sync"] = {"status": "error", "message": message}
+            print(f"\nBusiness Central sync failed: {message}", file=sys.stderr)
+            exit_code = 1
+        save_transcript(folder, session)
     print(f"\nSaved transcript: {folder / 'transcript.json'}\nSaved summary: {review_path}")
     return exit_code
 
@@ -404,15 +490,19 @@ def main():
                              "mixed: both")
     parser.add_argument("--follow-ups", type=int, default=1, choices=range(0, 4), metavar="0-3",
                         help="Maximum follow-up questions per topic (default: 1)")
+    parser.add_argument("--bc-app-no", help="Opt in to Business Central sync for this application number")
     args = parser.parse_args()
     try:
         role = args.role.strip()
         if not role or not args.resume.strip():
             raise PocError("Role title and resume path must not be empty.")
+        if args.bc_app_no is not None and not args.bc_app_no.strip():
+            raise PocError("--bc-app-no must not be empty.")
         path = Path(args.resume).expanduser().resolve()
         resume = read_resume(path)
         settings = model_settings(args.model.strip())
-        return run_interview(role, path, resume, settings, args.topics, args.follow_ups, args.mode)
+        return run_interview(role, path, resume, settings, args.topics, args.follow_ups, args.mode,
+                             args.bc_app_no.strip() if args.bc_app_no else None)
     except PocError as exc:
         print(f"Error: {exc}", file=sys.stderr)
     except (OSError, ValueError) as exc:

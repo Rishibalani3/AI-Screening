@@ -1,4 +1,6 @@
-# Terminal screening POC — v0.3-poc
+# Terminal screening POC — v0.4-poc
+
+> Purpose: Explain how to run the local screening prototype, including its opt-in, non-production Business Central sync.
 
 A single Python script for a synthetic resume → topic-planned terminal Q&A → local
 transcript and concise human review. Python 3.10+; no mandatory third-party packages.
@@ -105,6 +107,57 @@ another model request. Answers are single-line in this lightweight POC.
 - `poc_outputs/` is ignored by Git. It is ordinary local storage, not encrypted.
   A cloud-synced folder (such as OneDrive) may copy it; never commit it.
 
+## Optional Business Central sync (v0.4-poc)
+
+Standalone runs keep the `screening-session/0.3` transcript schema. Add
+`--bc-app-no` to opt into a Business Central lookup and sync; that run uses
+`screening-session/0.4` and adds a session GUID. The adapter uses Entra
+client-credentials authentication, updates status and metadata, then uploads
+the transcript JSON (with the application number, but without résumé text or
+local sync state) and the local `summary.md` bytes to that application record. Use synthetic candidate data and an approved
+non-production environment only.
+
+Set the integration configuration in the current PowerShell process. These
+examples contain placeholders only; the API route and JSON property names must
+match the API published in the target environment.
+
+```powershell
+$env:BC_TENANT_ID = '<tenant-guid>'
+$env:BC_CLIENT_ID = '<application-client-id>'
+$env:BC_CLIENT_SECRET = '<secret-from-approved-secret-store>'
+$env:BC_ENVIRONMENT = '<sandbox-name>'
+$env:BC_COMPANY_ID = '<company-guid>'
+$env:BC_API_ROUTE = 'api/<publisher>/<group>/<version>/companies({company_id})/<entity-set>'
+$env:BC_FIELD_APP_NO = '<application-key-json-property>'
+$env:BC_FIELD_STATUS = '<status-json-property>'
+$env:BC_FIELD_MODE = '<mode-json-property>'
+$env:BC_FIELD_SESSION_ID = '<session-guid-json-property>'
+$env:BC_FIELD_SUMMARY = '<summary-stream-json-property>'
+$env:BC_FIELD_TRANSCRIPT = '<transcript-stream-json-property>'
+
+python .\screening_poc.py --role "<Role title>" --resume ".\test_resumes\<synthetic_resume>.md" --bc-app-no "<application-number>"
+```
+
+The API base and Entra token base default to the official service hosts. Optional
+`BC_API_BASE` and `BC_TOKEN_BASE` overrides exist for controlled tests; remote
+hosts must use HTTPS (HTTP is accepted only for loopback tests). The client uses
+60-second request timeouts, blocks redirects, redacts response bodies, and uses
+`If-Match` for entity updates and stream uploads. Stream uploads use `PATCH` on
+the published media edit link, with the stream ETag or, when none is published,
+the record ETag. Relative OData edit links are resolved from the OData service
+root (the route before `companies({company_id})`); absolute links must stay on the configured API
+origin and configured collection. Equivalent OData path spellings (encoded
+parentheses and company GUID letter case) are normalized for that check; links
+with credentials, query/fragment components or path traversal are rejected.
+Missing media edit metadata stops the upload. These write details still require
+verification against published metadata and an approved sandbox before relying
+on the adapter.
+
+`done`/`exit` or normal completion with a saved summary maps to `Completed`;
+Ctrl+C/EOF maps to `Skipped`; model and BC errors map to `Error`. BC errors leave
+the local transcript and summary available and return a failure exit code.
+Standalone runs do not contact Business Central.
+
 ## Scope and validation
 
 Use synthetic data and a non-production endpoint. The model sees the resume and
@@ -112,9 +165,10 @@ answers; it is prompted to ask job-related questions and summarize answer eviden
 for a human, with no resume scoring, ranking or hiring recommendation. Model
 instructions are not a guarantee of content quality; the owner reviews outputs.
 
-No portal, ERP integration, fixed question bank, database, retry service or
-production deployment is included. Hosting, provider and support choices remain
-open; local files and the configurable API interface are the choices for this POC.
+No portal, production ERP integration, fixed question bank, database, retry
+service or production deployment is included. The optional Business Central
+adapter is a non-production experiment only; published metadata, sandbox stream
+behavior, permissions and recovery remain unverified.
 
 Local checks (standard library, fake model server, no network, synthetic data):
 
@@ -123,11 +177,14 @@ python -m unittest -v test_screening_poc
 ```
 
 They cover the topic plan and follow-up limits, the review layout and its guardrail
-wording, all three `--mode` values (topic
-types, question styles, guardrail text, summary line, fallback topics) and an invalid
-mode, both wire APIs and key headers,
-early finish, interruption, file/PDF/configuration errors, redirects and 401s. PDF
-checks run only when `pypdf` is installed. Coverage is not measured.
+wording, all three `--mode` values (topic types, question styles, guardrail text,
+summary line, fallback topics) and an invalid mode, both wire APIs and key headers,
+early finish, interruption, file/PDF/configuration errors, redirects and 401s.
+Fake BC server cases cover lookup, conditional metadata updates, transcript and
+summary stream uploads, status mapping (including Ctrl+C → `Skipped`), missing media metadata,
+redirects, redacted errors and local-output preservation. These mocks do not
+verify actual Business Central behavior. PDF checks run only when `pypdf` is
+installed. Coverage is not measured.
 
 ## Nothing Goes Out
 

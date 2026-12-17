@@ -2,7 +2,7 @@
 
 > Purpose: Keep the initial prototype small and track what moves into later versions.
 
-**Version:** `v0.3-poc` · **Status:** Complete and verified; `--mode hr` and updated summary layout live-verified, layout covered by 18 unit tests, full code review complete, and pushed to GitHub. `--mode mixed` and ERP integration deferred pending HR feedback. **Active workflow tool:** Codex CLI · **Volume:** about 10–20 applications per role, up to about 100.
+**Version:** `v0.4-poc` (local implementation) · **Status:** v0.3 baseline remains complete and verified; the opt-in BC client is locally implemented and mock-tested. Published metadata, sandbox stream behavior, permissions and deployment are unverified. **Active workflow tool:** Codex CLI · **Volume:** about 10–20 applications per role, up to about 100.
 
 ## V1-Now (POC)
 
@@ -49,6 +49,19 @@ Checked items indicate implementation or verification as stated; live-model evid
 - [ ] Decide whether AI résumé screening belongs before or after the interview, or later; keep it out of V1.
 - [ ] Design deeper HR and ERP workflow integration.
 
+## v0.4-poc (local; mock-tested)
+
+- [x] Add a stdlib-only Business Central client with Entra client credentials, HTTPS enforcement for remote hosts, redirect blocking, a 60-second timeout and redacted errors.
+- [x] Add opt-in `--bc-app-no`; standalone sessions keep schema/version 0.3, while opted-in sessions use schema/version 0.4 and a session GUID.
+- [x] Map completed sessions to `Completed`, interruption to `Skipped`, and model/network/BC failures to `Error`; retain local outputs if sync fails.
+- [x] Mock-test lookup, conditional metadata updates, transcript and summary stream upload ordering, status mappings, relative and full same-origin entity/media edit links, normalized OData path spellings, cross-host/credential/query/fragment/path-traversal rejection, error redaction, redirects, missing stream metadata and local-output retention.
+- [x] Verify local behavior suite: 36 tests run (35 pass, one optional PDF test skipped); syntax checks pass. Focused regressions cover Ctrl+C status mapping, transient Windows file-replace locks and relative/full OData links.
+- [x] Sandbox accepted metadata updates and transcript/summary stream writes for a synthetic application (2026-12-17).
+- [x] Read back the stored transcript/summary for the synthetic application: status, mode, session GUID, transcript turns and byte-identical summary match local outputs; no résumé text stored (2026-12-17).
+- [ ] Confirm least-privilege application permissions and the recovery path in the sandbox.
+- [ ] Verify assigned API permissions and recovery behavior in that sandbox before any broader use.
+- [ ] Keep real candidate data, production use and deployment out of scope until HR, security and environment owners approve the required checks.
+
 ## Pre-Release / Hardening
 
 - [ ] Plan production reliability, retries, failure handling and edge-case recovery.
@@ -69,3 +82,8 @@ Checked items indicate implementation or verification as stated; live-model evid
 | `v0.3-poc` | 2026-12-10 | Added `--mode technical/hr/mixed`, transcript schema 0.3 (`mode`, topic `type`), mode line in summary, mode tests (17 total). Local checks pass; Windows/live trial pending. |
 | `v0.3-poc` | 2026-12-10 | `--mode hr` live-tested. Review prompt tightened to ≤220 words in three scannable sections (Quick takeaway, Evidence by topic bullets, Suggested follow-up); guardrails unchanged; review-layout test added (18 tests). `--mode mixed` live test deferred. |
 | `v0.3-poc` | 2026-12-14 | Sign-off: HR mode and updated summary layout verified live; layout covered by 18 unit tests; full code review completed; pushed to GitHub. Codex CLI active workflow. Mixed mode and ERP integration deferred pending HR feedback. |
+| `v0.4-poc` | 2026-12-16 | Added opt-in, stdlib-only Business Central client and mocked tests; local implementation only. Published metadata, sandbox stream semantics and permissions remain unverified. |
+| `v0.4-poc` | 2026-12-16 | Resolve relative OData entity and stream edit links from the service root; reject cross-host and traversal links. Local suite: 30 passed, one optional PDF test skipped. |
+| `v0.4-poc` | 2026-12-16 | Cover full same-origin links with normalized OData path spelling, plus credential/query/fragment rejection and missing-media-link fail-closed behavior. Local suite: 33 passed, one optional PDF test skipped; successful sandbox writes remain unverified. |
+| `v0.4-poc` | 2026-12-17 | Upload a transcript JSON copy (application number and session GUID, no résumé text or local sync state) to a second configured stream before the summary; new `BC_FIELD_TRANSCRIPT`. BC setup failures now warn before the interview starts. Local suite: 35 passed, one optional PDF test skipped; sandbox writes remain unverified. |
+| `v0.4-poc` | 2026-12-17 | Sandbox lookup showed relative edit links resolve from the OData service root (not the company path) and BLOB streams publish no media ETag. Fixed link resolution, stream writes now `PATCH` with record-ETag fallback; fake server mirrors the real link shapes. Local suite: 35 passed, one optional PDF test skipped; sandbox write still unverified. |

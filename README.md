@@ -185,6 +185,16 @@ stack traces are sent. When the variable is unset, the update payload is unchang
 The extension's sync timestamp is read-only: Business Central sets it when the
 screening status changes, and the client never writes it.
 
+Viewing results in Business Central: the owner's sandbox extension (kept outside
+this repository) adds a read-only AI Screening list to the requisition page and an
+AI Screening section to the application card. Both show the screening status, mode,
+sync time, sync message and whether a summary and transcript are stored, with
+actions to view the summary and download it (`.md`) or the transcript (`.json`).
+Downloads return the stored bytes unchanged: the summary matches the run's
+`summary.md` byte for byte. The transcript is the copy taken at upload time (no
+`bc_sync` block, no résumé text), so it differs from the final local
+`transcript.json`.
+
 ### Rerun guard and resync (`--bc-overwrite`, `--bc-resync`)
 
 Before the interview, the script refuses to start (exit code 1, no model calls,
@@ -248,7 +258,7 @@ Fake BC server cases cover lookup, conditional metadata updates, transcript and
 summary stream uploads, the optional transcript field, status mapping (including Ctrl+C → `Skipped`),
 Ctrl+C or file errors during sync and setup, a partial-sync conflict, the rerun guard and
 `--bc-overwrite`, `--bc-resync` (no model calls, bad run folders), the optional sync message
-(set, unset, cleared, capped and redacted), a lookup shaped like the masked sandbox response, missing media metadata,
+(set, unset, cleared, capped and redacted), a lookup shaped like the masked sandbox response, byte-identical summary uploads, missing media metadata,
 redirects, redacted errors and local-output preservation. These mocks do not
 verify actual Business Central behavior. PDF checks run only when `pypdf` is
 installed. Coverage is not measured.

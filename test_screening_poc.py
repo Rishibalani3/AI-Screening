@@ -1343,6 +1343,22 @@ class ScreeningPocTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, readme)
 
+    def test_s5_uploaded_streams_are_what_the_bc_downloads_return(self):
+        """S5 downloads return the stored bytes unchanged: the summary must be the exact summary.md bytes, and the
+        transcript is the upload-time snapshot (no bc_sync block, no resume text), not the final local file."""
+        FakeBusinessCentral.mode = "sandbox_shape"
+        code, output, transcript, _ = self.run_poc(
+            "--bc-app-no", FakeBusinessCentral.application_no, **self.bc_environment_with_note())
+        self.assertEqual(code, 0, output)
+        folder = self.latest_run_folder()
+        uploads = {call["stream"]: call["content"] for call in self.bc_calls("STREAM")}
+        self.assertEqual(uploads["summaryStream"], (folder / "summary.md").read_bytes())  # Byte-identical.
+        sent = json.loads(uploads["transcriptStream"].decode("utf-8"))
+        self.assertNotIn("bc_sync", sent)
+        self.assertIn("bc_sync", transcript)  # The local file gains bc_sync after the upload, so it differs.
+        self.assertNotIn("resume_text", sent["candidate"])
+        self.assertNotIn(transcript["candidate"]["resume_text"], uploads["transcriptStream"].decode("utf-8"))
+
     def test_unusable_plan_falls_back_to_one_generic_topic(self):
         FakeModel.mode = "bad_plan"
         code, output, t, _ = self.run_poc()

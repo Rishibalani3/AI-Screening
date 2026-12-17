@@ -11,7 +11,7 @@
 
 ## Current phase & version
 
-`POC` · `v0.3-poc` remains complete and verified · local `v0.4-poc` adds an opt-in Business Central client that writes status, transcript JSON and summary to the application record; a synthetic sandbox write and readback were verified on 2026-12-17, while least-privilege permissions and recovery remain unverified. Plan v3 slices S1 (sync hardening, optional transcript upload), S2 (interview edge cases) and S3 (rerun guard, `--bc-resync`) are done and mock-tested (2026-12-17). S4 is done: the BC extension sync timestamp and message fields were published to the sandbox by the owner and their masked shape checked, and the client supports the optional `BC_FIELD_SYNC_MESSAGE`. It is mock-tested; a live sync-message run is pending. Then S5–S6. `--mode hr` live-tested; the updated ≤220-word, three-section `summary.md` layout verified live and in 18 unit tests; v0.3 code review complete and pushed to GitHub. Codex CLI is the active workflow tool. This is not a production deployment.
+`POC` · `v0.3-poc` remains complete and verified · local `v0.4-poc` adds an opt-in Business Central client that writes status, transcript JSON and summary to the application record; a synthetic sandbox write and readback were verified on 2026-12-17, while least-privilege permissions and recovery remain unverified. Plan v3 slices S1 (sync hardening, optional transcript upload), S2 (interview edge cases) and S3 (rerun guard, `--bc-resync`) are done and mock-tested (2026-12-17). S4 is done: the BC extension sync timestamp and message fields were published to the sandbox by the owner and their masked shape checked, and the client supports the optional `BC_FIELD_SYNC_MESSAGE`. The owner verified S4 in the sandbox (status `Completed`, empty sync message, transcript and summary readback matching local). S5 is built locally: a read-only AI Screening UI in the BC extension, with a clean local compile; the owner publishes it and runs the sandbox checks. Then S6 (docs only). `--mode hr` live-tested; the updated ≤220-word, three-section `summary.md` layout verified live and in 18 unit tests; v0.3 code review complete and pushed to GitHub. Codex CLI is the active workflow tool. This is not a production deployment.
 
 ## Confirmed decisions
 
@@ -39,6 +39,7 @@
 
 ## Done / next
 
+- **Done (v0.4-poc S5, 2026-12-17, local compile only):** The BC extension gains a read-only AI Screening UI: a list on the requisition page (status, mode, sync time and message, has summary/transcript; view, download `.md`/`.json` and open-application line actions), an AI Screening group and actions on the application card, a multi-line summary viewer and an assignable view permission set. Downloads stream the stored bytes unchanged. The extension was backed up first; the `alc` compile has 0 errors and 0 warnings. One new Python test proves the uploaded summary is the exact `summary.md` bytes; 78 tests (77 pass, one PDF skip). **Owner next:** publish, assign the permission set, click each action on the synthetic record, and compare the downloaded summary hash with `summary.md`.
 - **Done (v0.4-poc S4 part 2, 2026-12-17, mock-tested):** The fake BC server mirrors the masked sandbox lookup (synthetic names), including the read-only timestamp. Optional `BC_FIELD_SYNC_MESSAGE` sends a note that is cleared on start/`Completed`/`Skipped`, and on `Error` holds the local cause or `Sync failed: ...`. Notes are redacted and capped at 250 characters; the payload is unchanged when the variable is unset. 10 `test_s4_*` tests; 77 tests (76 pass, one PDF skip). **Owner next:** a live run with the variable set, then S5.
 - **Done (v0.4-poc S4 part 1, 2026-12-17, local only):** The BC extension adds a server-set sync timestamp (updated when the screening status changes) and a sync message field, both exposed by the API. The extension was backed up first, and the local AL compile is clean. `tools/bc_link_check.py` now prints property names and types only. Exact objects and versions are in the ignored local notes. **Owner next:** publish to the sandbox and run `bc_link_check.py`; then S4 part 2 (client) follows.
 - **Done (v0.4-poc S3, 2026-12-17, mock-tested):** A record already `Completed` by another session blocks a run before the interview and before the final writes. In both cases nothing is written; `--bc-overwrite` lifts the block. `--bc-resync <run folder>` re-syncs a saved run in one attempt, with no model calls, reusing the recorded status, and gives clear errors for bad folders. `bc_sync.source` is `interview` or `resync`. The fake BC server now keeps the record's status and session. 13 `test_s3_*` tests; 67 tests (66 pass, one PDF skip). Next: S4.
@@ -109,3 +110,33 @@ Read `PROGRESS.md` and `V1_CHECKLIST.md` first, then `PRIVATE_NOTES.md` if it ex
   - README coverage.
 - **Results:** 67 tests run (66 pass, one optional PDF test skipped); `py_compile` and the syntax check pass. Mock-only, so a sandbox resync of a synthetic record is still to be done.
 - **Next:** S4 (BC extension sync fields).
+
+## v0.4-poc S5: BC extension AI Screening UI (2026-12-17, local compile only)
+
+> Purpose: Record slice S5 of plan v3 (read-only AI Screening UI in the BC extension). Supersedes the S4 part 2 test counts.
+
+- **Before S5:** the owner verified S4 in the sandbox on the synthetic application: status `Completed`, sync message `''`, and the transcript and summary readback matched local. S4 is committed.
+- **Backup:** the extension folder was copied outside the project before any AL edit and diff-checked. The path is in `PRIVATE_NOTES.md`.
+- **New extension objects** (all read-only; exact IDs and names are in `PRIVATE_NOTES.md`):
+  - A helper codeunit:
+    - has-summary and has-transcript checks (`CalcFields` + `HasValue()` on a copy, so the page's record never loads the BLOB);
+    - View Summary, which reads the BLOB as UTF-8 into a viewer page;
+    - Download Summary (`.md`) and Download Transcript (`.json`), which stream the stored bytes with no text encoding, so the file equals the upload.
+    - Each action re-reads the stored row first. An empty BLOB shows a message instead of an empty file, and a deleted application shows a message too.
+  - A list part on the requisition page. It is linked by the application's requisition field and shows No., Name, Application Status, Screening Status (styled), Mode, Synced At, Sync Message, Has Summary and Has Transcript. Line actions: View Summary, Download Summary (.md), Download Transcript (.json) and Open Application; the No. drill-down also opens the application.
+  - A read-only, multi-line viewer page.
+  - A page extension on the requisition card that adds the list part as the last content section.
+  - A page extension on the application card that adds an "AI Screening" group: status, mode, synced at, sync message, has summary, has transcript, and the session ID as an additional field. It also adds three actions; View is promoted, to match the card's legacy promoted actions.
+  - An assignable view permission set: read on the applications table, plus execute on the new codeunit and pages. It has no write access; the tool still writes through the API permission set.
+- **Version:** the extension moves to the next build. The local `alc` compile reports 0 errors and 0 warnings. The first compile caught a clash between an action and a procedure named the same, which was fixed by renaming the procedure.
+- **Python:** no client change. One new test, `test_s5_uploaded_streams_are_what_the_bc_downloads_return`, proves:
+  - the uploaded summary is the exact `summary.md` bytes;
+  - the uploaded transcript is the upload-time copy, with no `bc_sync` block and no résumé text, so a downloaded transcript differs from the final local `transcript.json` by design.
+- **README:** a generic paragraph on viewing results in BC, with no object names or IDs.
+- **Results:** 78 tests run (77 pass, one optional PDF test skipped); `py_compile` and the syntax check pass.
+- **Owner next:**
+  1. Publish the new extension version to the sandbox and assign the view permission set.
+  2. Open the synthetic application's requisition and click each line action.
+  3. Open the application card and check the AI Screening group and its three actions.
+  4. Compare the downloaded summary with the run's `summary.md` using `Get-FileHash`; it must match exactly.
+- **Then:** S6, docs only.

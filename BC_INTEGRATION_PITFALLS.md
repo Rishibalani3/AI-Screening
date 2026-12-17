@@ -78,6 +78,11 @@
 - **Rule:** never map or send the timestamp, because it is read-only and set by the extension when the status changes. A status-preserving write does not move it.
 - **Catch early:** if `bc_link_check.py` does not list the note property after an AL change, the extension was not republished (see pitfall 7).
 
+### 11. Viewing and downloading in BC (S5)
+- **Expected difference:** a downloaded transcript does not match the local `transcript.json`. It is the copy taken at upload time, with no `bc_sync` block and no résumé text. Only the summary is byte-identical to `summary.md`.
+- **Rule:** downloads must stream the stored BLOB with no text encoding. Only the viewer decodes it as UTF-8, and it is display only. Has-content checks run `CalcFields` on a copy of the record, so a card never holds or writes back a loaded BLOB.
+- **Catch early:** if the AI Screening list or card section is missing after publishing, check the extension version and the view permission set first (see pitfall 7). An empty BLOB shows a message rather than an empty file.
+
 ## Still open
 
 - Confirm the narrow BC permission set alone is enough (the app registration's actual permissions are unknown).

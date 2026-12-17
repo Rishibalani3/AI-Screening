@@ -61,7 +61,7 @@ Checked items indicate implementation or verification as stated; live-model evid
 - [x] Document BC sync pitfalls in `BC_INTEGRATION_PITFALLS.md` and keep masked diagnostics in `tools/` (2026-12-17).
 - [x] S1 sync hardening (2026-12-17): a single `sync_to_bc()`; the record is closed out as `Error` on Ctrl+C during sync and on file or unexpected errors; Ctrl+C during setup gives `Skipped`; `error_status_written` is recorded; `BC_FIELD_TRANSCRIPT` is optional (unset keeps the transcript local); 43 tests (42 pass, one PDF skip). Mock-only; owner sandbox rerun pending.
 - [x] S2 flow edge cases (2026-12-17): zero answers → `Skipped` with no review call; NEXT_TOPIC ignored on openings (one retry, then a generic opening) and detected mid-text; answers capped at 4,000 characters with a notice and `answer_truncated_from`; `Topic X of Y` progress; 11 `test_s2_*` tests; 54 tests (53 pass, one PDF skip). Mock-only.
-- [ ] S3 `--bc-resync <run folder>` (no interview, no model calls) and a `--bc-overwrite` guard against another session's `Completed`.
+- [x] S3 (2026-12-17): `--bc-resync <run folder>` (no interview, no model calls, one attempt, recorded status reused, clear bad-folder errors) and the `--bc-overwrite` guard against another session's `Completed` (checked at setup and before the final writes; nothing written when blocked); 13 `test_s3_*` tests; 67 tests (66 pass, one PDF skip). Mock-only; sandbox resync pending.
 - [ ] S4 BC extension: sync timestamp (set server-side) and sync message fields exposed by the API, extension version bump; optional `BC_FIELD_SYNC_MESSAGE`; fake server updated from the real masked shape.
 - [ ] S5 BC extension: AI Screening part on the requisition page plus a group and actions on the application card, a summary viewer, download actions, a view permission set and an extension version bump; downloaded summary byte-identical to `summary.md`.
 - [ ] S6 docs only: Azure Blob transcript storage design note; Copilot Studio / BC MCP readiness note.
@@ -93,6 +93,33 @@ Checked items indicate implementation or verification as stated; live-model evid
 | `v0.4-poc` | 2026-12-16 | Resolve relative OData entity and stream edit links from the service root; reject cross-host and traversal links. Local suite: 30 passed, one optional PDF test skipped. |
 | `v0.4-poc` | 2026-12-16 | Cover full same-origin links with normalized OData path spelling, plus credential/query/fragment rejection and missing-media-link fail-closed behavior. Local suite: 33 passed, one optional PDF test skipped; successful sandbox writes remain unverified. |
 | `v0.4-poc` | 2026-12-17 | Upload a transcript JSON copy (application number and session GUID, no résumé text or local sync state) to a second configured stream before the summary; new `BC_FIELD_TRANSCRIPT`. BC setup failures now warn before the interview starts. Local suite: 35 passed, one optional PDF test skipped; sandbox writes remain unverified. |
+| `v0.4-poc` | 2026-12-17 | S3 rerun guard (`--bc-overwrite`) and `--bc-resync` recovery; stateful fake BC record; README coverage test. Local suite: 66 passed, one optional PDF test skipped. |
 | `v0.4-poc` | 2026-12-17 | S2 interview edge cases: zero-answer exit → `Skipped` without a review call, NEXT_TOPIC ignored on openings and detected mid-text, 4,000-character answer cap, `Topic X of Y` progress, README coverage test. Local suite: 53 passed, one optional PDF test skipped. |
 | `v0.4-poc` | 2026-12-17 | S1 sync hardening: a single `sync_to_bc()`; Ctrl+C, file and unexpected errors close the BC record out as `Error`; Ctrl+C during setup gives `Skipped`; `error_status_written` recorded; `BC_FIELD_TRANSCRIPT` optional. Local suite: 42 passed, one optional PDF test skipped. |
 | `v0.4-poc` | 2026-12-17 | Sandbox lookup showed relative edit links resolve from the OData service root (not the company path) and BLOB streams publish no media ETag. Fixed link resolution, stream writes now `PATCH` with record-ETag fallback; fake server mirrors the real link shapes. Local suite: 35 passed, one optional PDF test skipped; sandbox write still unverified. |
+
+## v0.4-poc S3 rerun guard and resync (2026-12-17)
+
+> Purpose: Record slice S3 of plan v3 (`--bc-overwrite` guard, `--bc-resync` recovery). Supersedes the S2 test counts.
+
+- **Rerun guard:** `BCClient.completed_by_other_session()` is true when the record's status is `Completed` and its session GUID differs from this run's, or is empty or all-zero. GUID braces and letter case are ignored.
+  - Checked at setup: the run stops before any model call or BC write. Local status and `bc_sync` are `blocked`, exit code 1.
+  - Checked again at the start of `sync_to_bc()`: nothing is written, and no `Error` either, so the other session's record is left untouched.
+  - `--bc-overwrite` lifts both checks and is recorded as `bc_sync.overwrite`. `Not Started`, `In Progress`, `Skipped` and `Error` never block.
+- **`--bc-resync <run folder>`:** loads and checks a saved `screening-session/0.4` run (`load_bc_run()`).
+  - Status comes from `resync_status()`: the recorded `attempted_status` or `remote_status`, otherwise derived from the session. A new `review` key (`generated` or `failed`) lets it detect a failed review.
+  - It then calls `sync_to_bc(..., source="resync")`: one attempt, no `In Progress` write, no model calls, and no `POC_*` settings needed. The guard and optional transcript rules are unchanged.
+  - Clear errors (exit 1, nothing contacted): missing folder, missing or invalid `transcript.json`, a standalone run, missing application number or session GUID, missing status/mode/candidate/turns, a run blocked before its interview, missing `summary.md`.
+  - Conflicting CLI options exit with code 2. `--role` and `--resume` are now validated by hand, because `--bc-resync` does not need them.
+- **`bc_sync` gains `source`:** `interview` or `resync`.
+- **Fake BC server:** now keeps the record's status and session GUID, as real BC does after a metadata `PATCH`. It adds a `completed_after_setup` mode for a race with another session.
+- **Verification:** 13 new `test_s3_*` tests:
+  - the guard truth table;
+  - blocked, overwrite and own-earlier-status reruns;
+  - the guard at the final sync;
+  - resync with zero model calls, with the recorded status kept, with the status derived, and with the transcript field unset;
+  - resync blocked, then allowed with `--bc-overwrite`;
+  - nine bad-folder cases and the CLI option conflicts;
+  - README coverage.
+- **Results:** 67 tests run (66 pass, one optional PDF test skipped); `py_compile` and the syntax check pass. Mock-only, so a sandbox resync of a synthetic record is still to be done.
+- **Next:** S4 (BC extension sync fields).

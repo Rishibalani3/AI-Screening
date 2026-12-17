@@ -110,6 +110,10 @@ class FakeBusinessCentral(BaseHTTPRequestHandler):
     mode = "normal"
     application_no = "APP-TEST-001"
     company_id = "00000000-0000-0000-0000-000000000001"
+    other_session = "00000000-0000-0000-0000-0000000000aa"
+    # Record state: a metadata PATCH updates it, as real BC does, so the rerun guard sees earlier writes.
+    remote_status = "Not Started"
+    remote_session = "00000000-0000-0000-0000-000000000000"
 
     def log_message(self, *args):
         pass
@@ -173,7 +177,8 @@ class FakeBusinessCentral(BaseHTTPRequestHandler):
             edit_link = record_url + "#unexpected"
         entity = {
             "applicationKey": self.application_no,
-            "syncStatus": "In Progress",
+            "syncStatus": FakeBusinessCentral.remote_status,
+            "screeningSessionGuid": FakeBusinessCentral.remote_session,
             "@odata.etag": 'W/"entity-1"',
             "@odata.editLink": edit_link,
         }
@@ -234,6 +239,12 @@ class FakeBusinessCentral(BaseHTTPRequestHandler):
             "method": "PATCH", "path": self.path, "if_match": self.headers.get("If-Match"),
             "payload": payload,
         })
+        FakeBusinessCentral.remote_status = payload.get("syncStatus", FakeBusinessCentral.remote_status)
+        FakeBusinessCentral.remote_session = payload.get("screeningSessionGuid", FakeBusinessCentral.remote_session)
+        if self.mode == "completed_after_setup" and payload.get("syncStatus") == "In Progress":
+            # Another session finishes the same application while this interview is running.
+            FakeBusinessCentral.remote_status = "Completed"
+            FakeBusinessCentral.remote_session = self.other_session
         self.send_response(204)
         self.end_headers()
 
@@ -271,6 +282,8 @@ class ScreeningPocTests(unittest.TestCase):
         FakeModel.mode = "normal"
         FakeBusinessCentral.calls.clear()
         FakeBusinessCentral.mode = "normal"
+        FakeBusinessCentral.remote_status = "Not Started"
+        FakeBusinessCentral.remote_session = "00000000-0000-0000-0000-000000000000"
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         shutil.copy(HERE / "screening_poc.py", self.tmp)  # Outputs go to the temp copy, not the repo.
@@ -343,6 +356,28 @@ class ScreeningPocTests(unittest.TestCase):
         transcript = json.loads(transcripts[0].read_text(encoding="utf-8"))
         summary = transcripts[0].with_name("summary.md").read_text(encoding="utf-8")
         return result, transcript, summary
+
+    def run_resync(self, *args, **env):
+        """Run --bc-resync in a subprocess with BC settings only: no POC_* model configuration at all."""
+        environ = {k: v for k, v in os.environ.items() if not k.startswith(("POC_", "BC_"))}
+        environ.update(PYTHONIOENCODING="utf-8", **env)
+        done = subprocess.run([sys.executable, str(self.tmp / "screening_poc.py"), *args],
+                              capture_output=True, text=True, encoding="utf-8", env=environ, timeout=60)
+        return done.returncode, done.stdout + done.stderr
+
+    def latest_run_folder(self):
+        return sorted((self.tmp / "poc_outputs").iterdir())[-1]
+
+    def failed_bc_run(self):
+        """One interview whose summary upload is rejected (412), leaving a saved run to resync."""
+        FakeBusinessCentral.mode = "summary_conflict"
+        code, output, transcript, _ = self.run_poc(
+            "--bc-app-no", FakeBusinessCentral.application_no, **self.bc_environment())
+        self.assertEqual((code, transcript["bc_sync"]["status"]), (1, "error"), output)
+        FakeBusinessCentral.mode = "normal"
+        FakeBusinessCentral.calls.clear()
+        FakeModel.calls.clear()
+        return self.latest_run_folder(), transcript
 
     def bc_calls(self, method):
         return [call for call in FakeBusinessCentral.calls if call["method"] == method]
@@ -534,6 +569,7 @@ class ScreeningPocTests(unittest.TestCase):
         self.assertEqual(transcript["bc_sync"], {
             "status": "error", "message": "Business Central sync was interrupted.",
             "attempted_status": "Completed", "transcript": "uploaded", "error_status_written": True,
+            "source": "interview",
         })
         self.assertEqual([call["payload"]["syncStatus"] for call in self.bc_calls("PATCH")],
                          ["In Progress", "Error"])
@@ -903,6 +939,219 @@ class ScreeningPocTests(unittest.TestCase):
         readme = (HERE / "README.md").read_text(encoding="utf-8")
         for phrase in ("Topic X of Y", "4,000 characters", "answer_truncated_from",
                        "no answers", "no review", "opening question", "`Skipped`"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, readme)
+
+    # --- S3: rerun guard (--bc-overwrite) and --bc-resync ---
+
+    def test_s3_guard_unit_matches_only_the_same_session(self):
+        from bc_client import BCClient, BCRecord
+
+        client = BCClient.from_env(self.bc_environment())
+        mine = "00000000-0000-0000-0000-0000000000bb"
+
+        def record(status, session):
+            return BCRecord("unused", 'W/"1"', {"syncStatus": status, "screeningSessionGuid": session})
+
+        cases = [
+            (record("Completed", FakeBusinessCentral.other_session), True),
+            (record("Completed", "00000000-0000-0000-0000-000000000000"), True),
+            (record("Completed", ""), True),
+            (record("Completed", mine), False),
+            (record("Completed", "{" + mine.upper() + "}"), False),
+            (record("In Progress", FakeBusinessCentral.other_session), False),
+            (record("Error", FakeBusinessCentral.other_session), False),
+            (record("Skipped", FakeBusinessCentral.other_session), False),
+        ]
+        for rec, blocked in cases:
+            with self.subTest(entity=rec.entity):
+                self.assertIs(client.completed_by_other_session(rec, mine), blocked)
+
+    def test_s3_rerun_blocked_when_another_session_completed(self):
+        FakeBusinessCentral.remote_status = "Completed"
+        FakeBusinessCentral.remote_session = FakeBusinessCentral.other_session
+        code, output, transcript, summary = self.run_poc(
+            "--bc-app-no", FakeBusinessCentral.application_no, **self.bc_environment())
+        self.assertEqual(code, 1, output)
+        self.assertIn("already shows Completed for another screening session", output)
+        self.assertIn("--bc-overwrite", output)
+        self.assertEqual(transcript["status"], "blocked")
+        self.assertEqual(transcript["bc_sync"]["status"], "blocked")
+        self.assertEqual(transcript["turns"], [])
+        self.assertIn("Session status: blocked", summary)
+        self.assertEqual(FakeModel.calls, [])
+        self.assertEqual(self.bc_calls("PATCH") + self.bc_calls("STREAM"), [])
+        self.assertEqual((FakeBusinessCentral.remote_status, FakeBusinessCentral.remote_session),
+                         ("Completed", FakeBusinessCentral.other_session))
+
+    def test_s3_rerun_allowed_with_overwrite(self):
+        FakeBusinessCentral.remote_status = "Completed"
+        FakeBusinessCentral.remote_session = FakeBusinessCentral.other_session
+        code, output, transcript, _ = self.run_poc(
+            "--bc-app-no", FakeBusinessCentral.application_no, "--bc-overwrite", **self.bc_environment())
+        self.assertEqual(code, 0, output)
+        self.assertIn("Notice: --bc-overwrite is set", output)
+        sync = transcript["bc_sync"]
+        self.assertEqual((sync["status"], sync["remote_status"], sync["overwrite"]), ("synced", "Completed", True))
+        self.assertEqual([call["payload"]["syncStatus"] for call in self.bc_calls("PATCH")],
+                         ["In Progress", "Completed"])
+        self.assertEqual(FakeBusinessCentral.remote_session, transcript["session_id"])
+
+    def test_s3_same_application_rerun_after_own_skipped_or_error_is_allowed(self):
+        for earlier in ("Skipped", "Error", "In Progress"):
+            with self.subTest(earlier=earlier):
+                FakeBusinessCentral.calls.clear()
+                FakeBusinessCentral.remote_status = earlier
+                FakeBusinessCentral.remote_session = FakeBusinessCentral.other_session
+                code, output, transcript, _ = self.run_poc(
+                    "--bc-app-no", FakeBusinessCentral.application_no, **self.bc_environment())
+                self.assertEqual((code, transcript["bc_sync"]["status"]), (0, "synced"), output)
+
+    def test_s3_guard_at_final_sync_writes_nothing(self):
+        FakeBusinessCentral.mode = "completed_after_setup"
+        code, output, transcript, summary = self.run_poc(
+            "--bc-app-no", FakeBusinessCentral.application_no, **self.bc_environment())
+        self.assertEqual(code, 1, output)
+        self.assertEqual(transcript["status"], "completed")
+        self.assertIn("## Quick takeaway", summary)
+        self.assertEqual(transcript["bc_sync"]["status"], "blocked")
+        self.assertEqual(transcript["bc_sync"]["attempted_status"], "Completed")
+        self.assertEqual(self.bc_calls("STREAM"), [])
+        self.assertEqual([call["payload"]["syncStatus"] for call in self.bc_calls("PATCH")], ["In Progress"])
+        self.assertEqual(FakeBusinessCentral.remote_session, FakeBusinessCentral.other_session)
+
+    def test_s3_resync_saved_run_with_zero_model_calls(self):
+        folder, first = self.failed_bc_run()
+        code, output = self.run_resync("--bc-resync", str(folder), **self.bc_environment())
+        self.assertEqual(code, 0, output)
+        self.assertIn("no model calls", output)
+        self.assertEqual(FakeModel.calls, [])
+        self.assertEqual([call["stream"] for call in self.bc_calls("STREAM")], ["transcriptStream", "summaryStream"])
+        self.assertEqual([call["payload"]["syncStatus"] for call in self.bc_calls("PATCH")], ["Completed"])
+        self.assertEqual(self.bc_calls("PATCH")[0]["payload"]["screeningSessionGuid"], first["session_id"])
+        saved = json.loads((folder / "transcript.json").read_text(encoding="utf-8"))
+        sync = saved["bc_sync"]
+        self.assertEqual((sync["status"], sync["remote_status"], sync["source"], sync["transcript"]),
+                         ("synced", "Completed", "resync", "uploaded"))
+        self.assertEqual(saved["turns"], first["turns"])
+        self.assertEqual(self.bc_calls("STREAM")[1]["content"], (folder / "summary.md").read_bytes())
+        sent = json.loads(self.bc_calls("STREAM")[0]["content"])
+        self.assertNotIn("resume_text", sent["candidate"])
+        self.assertNotIn("bc_sync", sent)
+
+    def test_s3_resync_keeps_recorded_status(self):
+        FakeBusinessCentral.mode = "summary_conflict"
+        code, output, first, _ = self.run_poc(
+            "--bc-app-no", FakeBusinessCentral.application_no, answers="", **self.bc_environment())
+        self.assertEqual(first["bc_sync"]["attempted_status"], "Skipped", output)
+        FakeBusinessCentral.mode = "normal"
+        FakeBusinessCentral.calls.clear()
+        code, output = self.run_resync("--bc-resync", str(self.latest_run_folder()), **self.bc_environment())
+        self.assertEqual(code, 0, output)
+        self.assertEqual([call["payload"]["syncStatus"] for call in self.bc_calls("PATCH")], ["Skipped"])
+
+    def test_s3_resync_status_derivation(self):
+        import screening_poc
+
+        summary = self.tmp / "summary.md"
+        summary.write_text("synthetic", encoding="utf-8")
+        answered = [{"answer": "yes"}]
+        cases = [
+            ({"status": "completed", "turns": answered, "bc_sync": {"attempted_status": "Error"}}, "Error"),
+            ({"status": "completed", "turns": answered, "bc_sync": {"remote_status": "Completed"}}, "Completed"),
+            ({"status": "completed", "turns": answered, "bc_sync": {"status": "pending"}}, "Completed"),
+            ({"status": "completed", "turns": answered, "review": "failed", "bc_sync": {}}, "Error"),
+            ({"status": "interrupted", "turns": answered, "bc_sync": {"status": "pending"}}, "Skipped"),
+            ({"status": "in_progress", "turns": answered, "bc_sync": {"status": "pending"}}, "Error"),
+            ({"status": "user_finished", "turns": [{"answer": None}]}, "Skipped"),
+        ]
+        for session, expected in cases:
+            with self.subTest(session=session):
+                self.assertEqual(screening_poc.resync_status(session, summary), expected)
+
+    def test_s3_resync_without_transcript_field_keeps_transcript_local(self):
+        folder, _ = self.failed_bc_run()
+        environment = self.bc_environment()
+        del environment["BC_FIELD_TRANSCRIPT"]
+        code, output = self.run_resync("--bc-resync", str(folder), **environment)
+        self.assertEqual(code, 0, output)
+        self.assertEqual([call["stream"] for call in self.bc_calls("STREAM")], ["summaryStream"])
+        saved = json.loads((folder / "transcript.json").read_text(encoding="utf-8"))
+        self.assertEqual((saved["bc_sync"]["status"], saved["bc_sync"]["transcript"]), ("synced", "local_only"))
+
+    def test_s3_resync_blocked_by_other_session_unless_overwrite(self):
+        folder, first = self.failed_bc_run()
+        FakeBusinessCentral.remote_status = "Completed"
+        FakeBusinessCentral.remote_session = FakeBusinessCentral.other_session
+        code, output = self.run_resync("--bc-resync", str(folder), **self.bc_environment())
+        self.assertEqual(code, 1, output)
+        self.assertIn("--bc-overwrite", output)
+        self.assertEqual(self.bc_calls("PATCH") + self.bc_calls("STREAM"), [])
+        saved = json.loads((folder / "transcript.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["bc_sync"]["status"], "blocked")
+
+        code, output = self.run_resync("--bc-resync", str(folder), "--bc-overwrite", **self.bc_environment())
+        self.assertEqual(code, 0, output)
+        self.assertEqual(FakeBusinessCentral.remote_session, first["session_id"])
+        self.assertEqual(FakeModel.calls, [])
+
+    def test_s3_resync_fails_cleanly_on_bad_run_folders(self):
+        base = self.tmp / "bad_runs"
+        base.mkdir()
+        good_folder, _ = self.failed_bc_run()
+        good = json.loads((good_folder / "transcript.json").read_text(encoding="utf-8"))
+
+        def make(name, transcript=None, raw=None, summary=True):
+            folder = base / name
+            folder.mkdir()
+            if raw is not None:
+                (folder / "transcript.json").write_text(raw, encoding="utf-8")
+            elif transcript is not None:
+                (folder / "transcript.json").write_text(json.dumps(transcript), encoding="utf-8")
+            if summary:
+                (folder / "summary.md").write_text("# Review summary\n", encoding="utf-8")
+            return folder
+
+        cases = [
+            (base / "does-not-exist", "Run folder not found"),
+            (make("no-transcript"), "no transcript.json"),
+            (make("bad-json", raw="{not json"), "not valid UTF-8 JSON"),
+            (make("standalone", {**good, "schema": "screening-session/0.3"}), "Only Business Central runs"),
+            (make("no-app", {k: v for k, v in good.items() if k != "bc_application_no"}), "application number"),
+            (make("bad-session", {**good, "session_id": "not-a-guid"}), "valid session_id"),
+            (make("no-turns", {k: v for k, v in good.items() if k != "turns"}), "missing status, mode"),
+            (make("blocked", {**good, "status": "blocked"}), "blocked before the interview"),
+            (make("no-summary", good, summary=False), "no summary.md"),
+        ]
+        for folder, message in cases:
+            with self.subTest(folder=folder.name):
+                FakeBusinessCentral.calls.clear()
+                code, output = self.run_resync("--bc-resync", str(folder), **self.bc_environment())
+                self.assertEqual(code, 1, output)
+                self.assertIn(message, output)
+                self.assertNotIn("Traceback", output)
+                self.assertEqual(FakeBusinessCentral.calls, [])
+        self.assertEqual(FakeModel.calls, [])
+
+    def test_s3_cli_rejects_conflicting_options(self):
+        folder = str(self.tmp)
+        cases = [
+            (("--bc-resync", folder, "--bc-app-no", "APP-TEST-001"), "--bc-resync takes only a run folder"),
+            (("--bc-resync", folder, "--role", "Analyst"), "--bc-resync takes only a run folder"),
+            (("--bc-overwrite", "--role", "Analyst", "--resume", str(RESUME)), "--bc-overwrite applies only"),
+            (("--role", "Analyst"), "--role and --resume are required"),
+        ]
+        for args, message in cases:
+            with self.subTest(args=args):
+                code, output = self.run_resync(*args)
+                self.assertEqual(code, 2, output)
+                self.assertIn(message, output)
+        self.assertEqual(FakeModel.calls + FakeBusinessCentral.calls, [])
+
+    def test_s3_readme_documents_behaviors(self):
+        readme = (HERE / "README.md").read_text(encoding="utf-8")
+        for phrase in ("--bc-resync", "--bc-overwrite", "no model calls", "Completed for another",
+                       "summary.md", "BC_FIELD_TRANSCRIPT"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, readme)
 

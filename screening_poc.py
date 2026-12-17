@@ -11,7 +11,7 @@ import re
 import sys
 import time
 from urllib import error, parse, request
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 
 ROOT = Path(__file__).resolve().parent
@@ -25,6 +25,8 @@ MAX_ANSWER_CHARS = 4000  # Longer answers are cut to keep model context and cost
 OPENING_REQUIRED = (f"Interview controller: an opening question is required for this topic. Ask one concise "
                     f"question now and do not output {NEXT_TOPIC}.")
 TOPIC_TYPES = ("technical", "hr")
+BC_BLOCKED = ("Business Central already shows Completed for another screening session on this application; "
+              "nothing was changed. Rerun with --bc-overwrite to replace it.")
 # What each --mode plans. "mixed" labels each topic technical or hr and balances both.
 MODE_FOCUS = {
     "technical": "hands-on technical or functional skills, projects and responsibilities in the "
@@ -354,9 +356,11 @@ def bc_error_message(exc, default):
     return str(exc) if isinstance(exc, BCError) else default
 
 
-def bc_setup(session, bc_app_no):
+def bc_setup(session, bc_app_no, overwrite=False):
     """Mark the BC record In Progress before the interview. Failures only warn: the interview continues
-    locally and the final sync retries. Ctrl+C here skips the interview. Returns the client or None."""
+    locally and the final sync retries. Ctrl+C here skips the interview. A record already Completed by
+    another session blocks the run (status "blocked", nothing written) unless overwrite is set.
+    Returns the client or None."""
     bc_client = None
     try:
         from bc_client import BCClient
@@ -365,6 +369,14 @@ def bc_setup(session, bc_app_no):
             print("\nNotice: BC_FIELD_TRANSCRIPT is not set, so the transcript stays local in poc_outputs/; "
                   "only the summary and status are sent to Business Central.", file=sys.stderr)
         record = bc_client.get_application(bc_app_no)
+        if bc_client.completed_by_other_session(record, session["session_id"]):
+            if not overwrite:
+                session["status"] = "blocked"
+                session["bc_sync"] = {"status": "blocked", "message": BC_BLOCKED}
+                print(f"\nError: {BC_BLOCKED}", file=sys.stderr)
+                return bc_client
+            print("\nNotice: --bc-overwrite is set; the earlier Completed screening on this application "
+                  "will be replaced.", file=sys.stderr)
         bc_client.patch_metadata(record, "In Progress", session["mode"], session["session_id"])
     except KeyboardInterrupt:
         session["status"] = "interrupted"
@@ -397,12 +409,13 @@ def mark_bc_error(bc_client, bc_app_no, mode, session_id):
         return False
 
 
-def sync_to_bc(session, review_path, bc_client, bc_app_no, remote_status):
+def sync_to_bc(session, review_path, bc_client, bc_app_no, remote_status, overwrite=False, source="interview"):
     """Upload the transcript (when configured) and the summary, then set the terminal status. Returns 0 or 1.
 
     The record is re-read before every write because each write changes its ETag. The terminal status is
     sent only after every upload succeeds. On any failure, or Ctrl+C, the record is marked Error (best
-    effort) and bc_sync records the outcome, including whether BC accepted the Error status."""
+    effort) and bc_sync records the outcome, including whether BC accepted the Error status. If the record
+    is Completed by another session, nothing is written (status "blocked") unless overwrite is set."""
     mode, session_id = session["mode"], session["session_id"]
     transcript = "not_sent"
     try:
@@ -410,6 +423,11 @@ def sync_to_bc(session, review_path, bc_client, bc_app_no, remote_status):
             from bc_client import BCClient
             bc_client = BCClient.from_env()
         record = bc_client.get_application(bc_app_no)
+        if not overwrite and bc_client.completed_by_other_session(record, session_id):
+            session["bc_sync"] = {"status": "blocked", "message": BC_BLOCKED, "attempted_status": remote_status,
+                                  "source": source}
+            print(f"\nBusiness Central sync blocked: {BC_BLOCKED}", file=sys.stderr)
+            return 1  # Leave the other session's Completed record untouched (no Error write either).
         if bc_client.transcript_enabled:
             bc_client.put_transcript(record, bc_transcript_bytes(session))
             transcript = "uploaded"
@@ -428,16 +446,75 @@ def sync_to_bc(session, review_path, bc_client, bc_app_no, remote_status):
             message = bc_error_message(exc, "Business Central sync failed; details were suppressed.")
         written = mark_bc_error(bc_client, bc_app_no, mode, session_id)
         session["bc_sync"] = {"status": "error", "message": message, "attempted_status": remote_status,
-                              "transcript": transcript, "error_status_written": written}
+                              "transcript": transcript, "error_status_written": written, "source": source}
         note = "" if written else " The record status could not be set to Error; check it in Business Central."
         print(f"\nBusiness Central sync failed: {message}{note}", file=sys.stderr)
         return 1
     session["bc_sync"] = {"status": "synced", "remote_status": remote_status, "transcript": transcript,
-                          "synced_at_utc": datetime.now(timezone.utc).isoformat()}
+                          "synced_at_utc": datetime.now(timezone.utc).isoformat(), "source": source}
+    if overwrite:
+        session["bc_sync"]["overwrite"] = True
     return 0
 
 
-def run_interview(role, path, resume, settings, topic_count, follow_ups, mode, bc_app_no=None):
+def load_bc_run(folder):
+    """Load and check a saved --bc-app-no run folder for --bc-resync. Raises PocError with a clear message."""
+    if not folder.is_dir():
+        raise PocError(f"Run folder not found: {folder}")
+    transcript_path, review_path = folder / "transcript.json", folder / "summary.md"
+    if not transcript_path.is_file():
+        raise PocError("The run folder has no transcript.json; pass a poc_outputs/<run> folder.")
+    try:
+        session = json.loads(transcript_path.read_text(encoding="utf-8"))
+    except (UnicodeError, ValueError) as exc:
+        raise PocError("transcript.json is not valid UTF-8 JSON; nothing was synced.") from exc
+    if not isinstance(session, dict) or session.get("schema") != BC_SCHEMA:
+        raise PocError(f"Only Business Central runs ({BC_SCHEMA}, started with --bc-app-no) can be resynced.")
+    app_no, session_id = session.get("bc_application_no"), session.get("session_id")
+    if not isinstance(app_no, str) or not app_no.strip():
+        raise PocError("transcript.json has no Business Central application number.")
+    try:
+        UUID(str(session_id))
+    except ValueError as exc:
+        raise PocError("transcript.json has no valid session_id.") from exc
+    turns, candidate = session.get("turns"), session.get("candidate")
+    if (not isinstance(session.get("status"), str) or not isinstance(session.get("mode"), str)
+            or not isinstance(candidate, dict) or not isinstance(turns, list)
+            or not all(isinstance(turn, dict) and "answer" in turn for turn in turns)):
+        raise PocError("transcript.json is missing status, mode, candidate or turns; nothing was synced.")
+    if session["status"] == "blocked":
+        raise PocError("This run was blocked before the interview (another session was Completed); "
+                       "there is nothing to sync. Start a new run with --bc-overwrite instead.")
+    if not review_path.is_file():
+        raise PocError("The run folder has no summary.md; nothing was synced.")
+    return session
+
+
+def resync_status(session, review_path):
+    """The status the original run decided on, if recorded; otherwise derive it from the saved session."""
+    previous = session.get("bc_sync") if isinstance(session.get("bc_sync"), dict) else {}
+    recorded = previous.get("attempted_status") or previous.get("remote_status")
+    if recorded in {"Completed", "Skipped", "Error"}:
+        return recorded
+    return bc_remote_status(session, session.get("review") == "failed", review_path)
+
+
+def resync_run(folder, overwrite=False):
+    """--bc-resync: push a saved run to Business Central again. No interview, no model calls, one attempt."""
+    folder = Path(folder).expanduser().resolve()
+    session = load_bc_run(folder)
+    review_path = folder / "summary.md"
+    remote_status = resync_status(session, review_path)
+    print(f"Resyncing saved run {folder.name} to Business Central as {remote_status} (no model calls).")
+    exit_code = sync_to_bc(session, review_path, None, session["bc_application_no"].strip(), remote_status,
+                           overwrite, source="resync")
+    save_transcript(folder, session)
+    if exit_code == 0:
+        print(f"Business Central sync complete. Updated: {folder / 'transcript.json'}")
+    return exit_code
+
+
+def run_interview(role, path, resume, settings, topic_count, follow_ups, mode, bc_app_no=None, bc_overwrite=False):
     started = datetime.now(timezone.utc)
     folder = ROOT / "poc_outputs" / (started.strftime("%Y%m%dT%H%M%SZ") + "_" + uuid4().hex[:8])
     folder.mkdir(parents=True)
@@ -462,8 +539,15 @@ def run_interview(role, path, resume, settings, topic_count, follow_ups, mode, b
     save_text(review_path, fallback_review(session))
     bc_client = None
     if bc_app_no:
-        bc_client = bc_setup(session, bc_app_no)
+        bc_client = bc_setup(session, bc_app_no, bc_overwrite)
+        session_ended = session["status"] == "blocked"
+        if session_ended:
+            session["ended_at_utc"] = datetime.now(timezone.utc).isoformat()
         save_transcript(folder, session)
+        if session_ended:
+            save_text(review_path, fallback_review(session))
+            print(f"\nSaved transcript: {folder / 'transcript.json'}\nSaved summary: {review_path}")
+            return 1  # The rerun guard stopped the run before the interview; no model calls were made.
     context = {"role": role, "resume": resume}
     exit_code = 0
     summary_error = False
@@ -556,9 +640,11 @@ def run_interview(role, path, resume, settings, topic_count, follow_ups, mode, b
                 }, ensure_ascii=False)},
             ])
             save_text(review_path, f"# Review summary\n\nInterview mode: {mode}\n\n{review}\n")
+            session["review"] = "generated"
         except PocError as exc:
             print(f"Summary error: {exc} Transcript and fallback summary are saved.", file=sys.stderr)
             summary_error = True
+            session["review"] = "failed"
             exit_code = 1
         except (KeyboardInterrupt, EOFError):
             print("\nSummary cancelled. Transcript and fallback summary are saved.")
@@ -566,6 +652,7 @@ def run_interview(role, path, resume, settings, topic_count, follow_ups, mode, b
         except OSError as exc:
             pending_error = exc
             summary_error = True
+            session["review"] = "failed"
             exit_code = 1
         if session["status"] == "interrupted":
             try:
@@ -577,7 +664,8 @@ def run_interview(role, path, resume, settings, topic_count, follow_ups, mode, b
 
     if bc_app_no:
         remote_status = bc_remote_status(session, summary_error, review_path)
-        exit_code = max(exit_code, sync_to_bc(session, review_path, bc_client, bc_app_no, remote_status))
+        exit_code = max(exit_code, sync_to_bc(session, review_path, bc_client, bc_app_no, remote_status,
+                                              bc_overwrite))
         try:
             save_transcript(folder, session)
         except OSError as exc:
@@ -590,8 +678,9 @@ def run_interview(role, path, resume, settings, topic_count, follow_ups, mode, b
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--role", required=True, help="Role title")
-    parser.add_argument("--resume", required=True, help="Path to a synthetic UTF-8 text/Markdown or PDF resume")
+    parser.add_argument("--role", help="Role title (required unless --bc-resync)")
+    parser.add_argument("--resume", help="Path to a synthetic UTF-8 text/Markdown or PDF resume "
+                                         "(required unless --bc-resync)")
     parser.add_argument("--model", default=os.environ.get("POC_MODEL", ""), help="Model ID (default: POC_MODEL)")
     parser.add_argument("--topics", type=int, default=3, choices=range(1, 6), metavar="1-5",
                         help="Distinct resume topics to cover (default: 3)")
@@ -601,8 +690,25 @@ def main():
     parser.add_argument("--follow-ups", type=int, default=1, choices=range(0, 4), metavar="0-3",
                         help="Maximum follow-up questions per topic (default: 1)")
     parser.add_argument("--bc-app-no", help="Opt in to Business Central sync for this application number")
+    parser.add_argument("--bc-resync", metavar="RUN_FOLDER",
+                        help="Sync a saved --bc-app-no run folder to Business Central again; no interview or "
+                             "model calls")
+    parser.add_argument("--bc-overwrite", action="store_true",
+                        help="Allow replacing a Business Central record already Completed by another session")
     args = parser.parse_args()
+    if args.bc_resync is not None:
+        if args.role is not None or args.resume is not None or args.bc_app_no is not None:
+            parser.error("--bc-resync takes only a run folder (and optionally --bc-overwrite); the role, resume "
+                         "and application number come from its transcript.json.")
+    elif args.role is None or args.resume is None:
+        parser.error("--role and --resume are required (unless --bc-resync is used).")
+    if args.bc_overwrite and args.bc_app_no is None and args.bc_resync is None:
+        parser.error("--bc-overwrite applies only with --bc-app-no or --bc-resync.")
     try:
+        if args.bc_resync is not None:
+            if not args.bc_resync.strip():
+                raise PocError("--bc-resync needs a run folder.")
+            return resync_run(args.bc_resync.strip(), args.bc_overwrite)
         role = args.role.strip()
         if not role or not args.resume.strip():
             raise PocError("Role title and resume path must not be empty.")
@@ -612,7 +718,7 @@ def main():
         resume = read_resume(path)
         settings = model_settings(args.model.strip())
         return run_interview(role, path, resume, settings, args.topics, args.follow_ups, args.mode,
-                             args.bc_app_no.strip() if args.bc_app_no else None)
+                             args.bc_app_no.strip() if args.bc_app_no else None, args.bc_overwrite)
     except PocError as exc:
         print(f"Error: {exc}", file=sys.stderr)
     except (OSError, ValueError) as exc:

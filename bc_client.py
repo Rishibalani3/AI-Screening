@@ -364,6 +364,16 @@ class BCClient:
             raise BCError("Business Central returned an unexpected record edit link; update was skipped.")
         return BCRecord(entity_url, etag, entity)
 
+    def completed_by_other_session(self, record, session_id):
+        """Rerun guard: True when the record already shows Completed for a different (or unknown) session.
+
+        A Completed record written by this same session (for example during --bc-resync) is not blocked."""
+        fields = self.config.fields
+        if record.entity.get(fields["status"]) != "Completed":
+            return False
+        stored = str(record.entity.get(fields["session_id"]) or "").strip().strip("{}").lower()
+        return stored != str(session_id).strip().strip("{}").lower()
+
     def patch_metadata(self, record, status, mode, session_id):
         fields = self.config.fields
         payload = {

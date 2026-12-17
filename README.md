@@ -174,6 +174,41 @@ message, `attempted_status`, `transcript` (`uploaded`, `local_only` or
 notice prints before the interview, and only the summary and status are sent.
 Standalone runs do not contact Business Central.
 
+### Rerun guard and resync (`--bc-overwrite`, `--bc-resync`)
+
+Before the interview, the script refuses to start (exit code 1, no model calls,
+nothing written) when the record already shows `Completed` for another
+screening session, or for an unknown one. It checks again just before the final
+sync and writes nothing if another session has completed the record in the
+meantime. Records at `Not Started`, `In Progress`, `Skipped` or `Error`, and a
+record completed by the same session, are not blocked. To replace an earlier
+`Completed` screening on purpose, add `--bc-overwrite`:
+
+```powershell
+python .\screening_poc.py --role "<Role title>" --resume ".\test_resumes\<synthetic_resume>.md" --bc-app-no "<application-number>" --bc-overwrite
+```
+
+If a sync failed (for example a network error or HTTP 412), push the saved run
+again without repeating the interview:
+
+```powershell
+python .\screening_poc.py --bc-resync ".\poc_outputs\<run folder>"
+```
+
+`--bc-resync` makes no model calls (the `POC_*` variables are not needed) and
+no blind retries: it is one attempt per command. It reads the application
+number, session GUID and status from the folder's `transcript.json`. It reuses
+the Business Central status the run decided on, or derives it from the saved
+session. Then it uploads the transcript (only when `BC_FIELD_TRANSCRIPT` is set)
+and the existing `summary.md`, and sets that status. It does not set
+`In Progress` first. The run's `transcript.json` is updated with `bc_sync`, where
+`source` is `resync`. The same `Completed for another` session guard applies;
+add `--bc-overwrite` to override it. A missing folder, a missing or invalid
+`transcript.json`, a standalone (non-`--bc-app-no`) run, a run blocked before
+its interview, or a missing `summary.md` stops with a clear error and contacts
+nothing. `--bc-resync` cannot be combined with `--role`, `--resume` or
+`--bc-app-no`.
+
 ## Scope and validation
 
 Use synthetic data and a non-production endpoint. The model sees the resume and
@@ -200,7 +235,8 @@ summary line, fallback topics) and an invalid mode, both wire APIs and key heade
 early finish, interruption, file/PDF/configuration errors, redirects and 401s.
 Fake BC server cases cover lookup, conditional metadata updates, transcript and
 summary stream uploads, the optional transcript field, status mapping (including Ctrl+C → `Skipped`),
-Ctrl+C or file errors during sync and setup, a partial-sync conflict, missing media metadata,
+Ctrl+C or file errors during sync and setup, a partial-sync conflict, the rerun guard and
+`--bc-overwrite`, `--bc-resync` (no model calls, bad run folders), missing media metadata,
 redirects, redacted errors and local-output preservation. These mocks do not
 verify actual Business Central behavior. PDF checks run only when `pypdf` is
 installed. Coverage is not measured.

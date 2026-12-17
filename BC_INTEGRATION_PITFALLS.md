@@ -68,8 +68,13 @@
 4. `python .\tools\bc_readback_check.py "<application-number>" ".\poc_outputs\<run folder>"` shows all matches `True` and `resume text absent: True`.
 5. Results are recorded in `PROGRESS.md`, `V1_CHECKLIST.md`, the six local research docs and `PRIVATE_NOTES.md`, with no tenant, company, route, property or record values in tracked files.
 
+### 9. Rerunning an application that is already Completed
+- **Risk:** a second run on the same application silently replaced an earlier `Completed` summary and session GUID.
+- **Fix (S3):** the run stops before the interview (and again before the final writes) when the record is `Completed` for another or an unknown session. `--bc-overwrite` is the explicit opt-in. A blocked run writes nothing, not even `Error`.
+- **Catch early:** if a run says it was blocked, read the record (`tools/bc_readback_check.py`) before using `--bc-overwrite`.
+
 ## Still open
 
 - Confirm the narrow BC permission set alone is enough (the app registration's actual permissions are unknown).
 - Test recovery in the sandbox when a sync fails partway, for example after the transcript upload and before the summary. Since S1 the mocks cover it: the record is marked `Error`, and `bc_sync.transcript` and `error_status_written` show how far the sync got.
-- A command to sync an already-saved run without redoing the interview: planned as `--bc-resync` in S3.
+- A command to sync an already-saved run without redoing the interview: `--bc-resync <run folder>` (S3, mock-tested). A sandbox check is still open.

@@ -11,7 +11,7 @@
 
 ## Current phase & version
 
-`POC` · `v0.3-poc` remains complete and verified · local `v0.4-poc` adds an opt-in Business Central client that writes status, transcript JSON and summary to the application record; a synthetic sandbox write and readback were verified on 2026-12-17, while least-privilege permissions and recovery remain unverified. Plan v3 slices S1 (sync hardening, optional transcript upload) and S2 (interview edge cases) are done and mock-tested (2026-12-17); S3–S6 are next. `--mode hr` live-tested; the updated ≤220-word, three-section `summary.md` layout verified live and in 18 unit tests; v0.3 code review complete and pushed to GitHub. Codex CLI is the active workflow tool. This is not a production deployment.
+`POC` · `v0.3-poc` remains complete and verified · local `v0.4-poc` adds an opt-in Business Central client that writes status, transcript JSON and summary to the application record; a synthetic sandbox write and readback were verified on 2026-12-17, while least-privilege permissions and recovery remain unverified. Plan v3 slices S1 (sync hardening, optional transcript upload), S2 (interview edge cases) and S3 (rerun guard, `--bc-resync`) are done and mock-tested (2026-12-17); S4–S6 are next. `--mode hr` live-tested; the updated ≤220-word, three-section `summary.md` layout verified live and in 18 unit tests; v0.3 code review complete and pushed to GitHub. Codex CLI is the active workflow tool. This is not a production deployment.
 
 ## Confirmed decisions
 
@@ -39,6 +39,7 @@
 
 ## Done / next
 
+- **Done (v0.4-poc S3, 2026-12-17, mock-tested):** A record already `Completed` by another session blocks a run before the interview and before the final writes. In both cases nothing is written; `--bc-overwrite` lifts the block. `--bc-resync <run folder>` re-syncs a saved run in one attempt, with no model calls, reusing the recorded status, and gives clear errors for bad folders. `bc_sync.source` is `interview` or `resync`. The fake BC server now keeps the record's status and session. 13 `test_s3_*` tests; 67 tests (66 pass, one PDF skip). Next: S4.
 - **Done (v0.4-poc S2, 2026-12-17, mock-tested):** `done`/`exit` with no answers makes no review call and maps to BC `Skipped`. `[[NEXT_TOPIC]]` is ignored on openings (marker removed, one retry, then a generic opening) and detected anywhere in follow-ups. Answers over 4,000 characters are cut, with a notice and `answer_truncated_from`. Question lines show `Topic X of Y`. 11 `test_s2_*` tests, including a README coverage check. 54 tests (53 pass, one optional PDF skip). Next: S3.
 - **Done (v0.4-poc S1, 2026-12-17, mock-tested):** One `sync_to_bc()` closes out the BC record on every exit path: Ctrl+C or EOF during sync, a second Ctrl+C, `OSError` or unexpected errors during the interview, and Ctrl+C during setup. `bc_sync` records `attempted_status`, `transcript` and `error_status_written` on failure, and `remote_status`, `transcript` and `synced_at_utc` on success. `BC_FIELD_TRANSCRIPT` is optional, with a notice when unset. 43 tests (42 pass, one optional PDF skip). Next: S2 flow edge cases → S3 resync and overwrite guard → S4 BC extension sync fields → S5 BC extension AI Screening UI → S6 Azure Blob and Copilot Studio/MCP design notes (plan in `V1_CHECKLIST.md`).
 - **Done (v0.4-poc, local implementation):** Added stdlib-only `bc_client.py`, optional `--bc-app-no` sync, schema/session GUID handling, conditional status updates, transcript and summary stream uploads and mocked BC behavior/failure tests. No successful end-to-end sandbox write or published stream behavior is verified. See README for placeholder configuration and ignored local docs for the design handoff.
@@ -63,7 +64,7 @@
 - Summary-layout change, local checks (cloud sandbox, not Windows): 18 tests OK on Python 3.12 with pinned `pypdf` (1 skipped), without `pypdf` (2 skipped) and on Python 3.13. The new test checks the review prompt's three headings in order, the 220-word limit and every guardrail phrase, and that `summary.md` starts with the mode line followed by `## Quick takeaway`. The model's actual adherence to the layout is only verifiable live.
 - v0.3 local checks (cloud sandbox, not Windows): `python -m unittest -v test_screening_poc` → 17 tests OK on Python 3.12 with pinned `pypdf==5.1.0` (1 skipped: the no-pypdf case), OK without `pypdf` (2 skipped) and on Python 3.13 with a newer `pypdf`. Mode tests check topic types, mode-specific plan text and question styles, guardrail text in plan/interview/review prompts for every mode, the `Interview mode:` summary line, typed fallback topics and invalid-mode rejection (exit 2, no model call). The new tests caught a bug before release (mode not passed to plan parsing), now fixed. Also covers topic plan/dedupe/limit, opening + follow-up pattern, `[[NEXT_TOPIC]]` skip, fallback plan, `--topics`/`--follow-ups` limits, `done`, end-of-input, both wire APIs and key headers, `store: false`, missing/empty/oversized/unsupported files, text/blank/encrypted PDFs, config errors, 307 redirect blocked, 401 without provider body, key never printed. Coverage not measured.
 - Live gateway: v0.1 Markdown interview, v0.2 PDF interview and v0.3 `--mode hr` interview completed and owner-reviewed; v0.2 unit tests passed on Windows. `--mode mixed` not yet live-tested (deferred).
-- v0.4 behavior evidence (TST-01/02): the fake-server suite covers lookup, entity `If-Match`, stream `PATCH` with media or record `If-Match`, BC-shaped relative links from the service root, transcript-then-summary-before-terminal-status ordering, transcript content without résumé text, an immediate warning when BC setup fails before the interview, completion/interruption/error mappings (including a direct `KeyboardInterrupt` regression), relative and full same-origin entity/media edit links, normalized OData path spellings, cross-host/credential/query/fragment/path-traversal rejection, missing stream metadata, redirect blocking, error redaction and local-output retention. A bounded retry for transient Windows file-replace locks also has a regression test. `python -m unittest -v test_screening_poc` runs 54 tests (53 pass, one optional PDF test skipped) after S2; `py_compile` and the syntax check pass. S1 adds Ctrl+C during sync, a second Ctrl+C, a summary 412 after the transcript upload, a file error, Ctrl+C during setup, an optional transcript field and config validation. These local checks do not verify published BC metadata, successful stream writes or permissions. Changed-code coverage remains unmeasured; see D05/TST-03 in local standards notes.
+- v0.4 behavior evidence (TST-01/02): the fake-server suite covers lookup, entity `If-Match`, stream `PATCH` with media or record `If-Match`, BC-shaped relative links from the service root, transcript-then-summary-before-terminal-status ordering, transcript content without résumé text, an immediate warning when BC setup fails before the interview, completion/interruption/error mappings (including a direct `KeyboardInterrupt` regression), relative and full same-origin entity/media edit links, normalized OData path spellings, cross-host/credential/query/fragment/path-traversal rejection, missing stream metadata, redirect blocking, error redaction and local-output retention. A bounded retry for transient Windows file-replace locks also has a regression test. `python -m unittest -v test_screening_poc` runs 67 tests (66 pass, one optional PDF test skipped) after S3; `py_compile` and the syntax check pass. S1 adds Ctrl+C during sync, a second Ctrl+C, a summary 412 after the transcript upload, a file error, Ctrl+C during setup, an optional transcript field and config validation. These local checks do not verify published BC metadata, successful stream writes or permissions. Changed-code coverage remains unmeasured; see D05/TST-03 in local standards notes.
 - No credentials are stored. Set `POC_API_BASE`, `POC_WIRE_API`, `POC_API_KEY_HEADER`, `POC_MODEL` and `POC_API_KEY` in the terminal process environment only.
 - Local files are not encrypted and may be synced by OneDrive. Model output needs human review. Disk/permission failures cannot guarantee saves; long sessions remain subject to the provider's context limits.
 
@@ -80,3 +81,29 @@
 ## Resume-in-new-chat rule
 
 Read `PROGRESS.md` and `V1_CHECKLIST.md` first, then `PRIVATE_NOTES.md` if it exists locally. Follow the Nothing Goes Out rule. Ask only if blocked; update `PROGRESS.md` when milestones change and keep the checklist/version history current.
+
+## v0.4-poc S3 rerun guard and resync (2026-12-17)
+
+> Purpose: Record slice S3 of plan v3 (`--bc-overwrite` guard, `--bc-resync` recovery). Supersedes the S2 test counts.
+
+- **Rerun guard:** `BCClient.completed_by_other_session()` is true when the record's status is `Completed` and its session GUID differs from this run's, or is empty or all-zero. GUID braces and letter case are ignored.
+  - Checked at setup: the run stops before any model call or BC write. Local status and `bc_sync` are `blocked`, exit code 1.
+  - Checked again at the start of `sync_to_bc()`: nothing is written, and no `Error` either, so the other session's record is left untouched.
+  - `--bc-overwrite` lifts both checks and is recorded as `bc_sync.overwrite`. `Not Started`, `In Progress`, `Skipped` and `Error` never block.
+- **`--bc-resync <run folder>`:** loads and checks a saved `screening-session/0.4` run (`load_bc_run()`).
+  - Status comes from `resync_status()`: the recorded `attempted_status` or `remote_status`, otherwise derived from the session. A new `review` key (`generated` or `failed`) lets it detect a failed review.
+  - It then calls `sync_to_bc(..., source="resync")`: one attempt, no `In Progress` write, no model calls, and no `POC_*` settings needed. The guard and optional transcript rules are unchanged.
+  - Clear errors (exit 1, nothing contacted): missing folder, missing or invalid `transcript.json`, a standalone run, missing application number or session GUID, missing status/mode/candidate/turns, a run blocked before its interview, missing `summary.md`.
+  - Conflicting CLI options exit with code 2. `--role` and `--resume` are now validated by hand, because `--bc-resync` does not need them.
+- **`bc_sync` gains `source`:** `interview` or `resync`.
+- **Fake BC server:** now keeps the record's status and session GUID, as real BC does after a metadata `PATCH`. It adds a `completed_after_setup` mode for a race with another session.
+- **Verification:** 13 new `test_s3_*` tests:
+  - the guard truth table;
+  - blocked, overwrite and own-earlier-status reruns;
+  - the guard at the final sync;
+  - resync with zero model calls, with the recorded status kept, with the status derived, and with the transcript field unset;
+  - resync blocked, then allowed with `--bc-overwrite`;
+  - nine bad-folder cases and the CLI option conflicts;
+  - README coverage.
+- **Results:** 67 tests run (66 pass, one optional PDF test skipped); `py_compile` and the syntax check pass. Mock-only, so a sandbox resync of a synthetic record is still to be done.
+- **Next:** S4 (BC extension sync fields).

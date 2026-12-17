@@ -71,6 +71,8 @@
 - [README.md](README.md): PowerShell setup/run commands (placeholders), interview shape, transcript schema, test command, optional PDF install.
 - [test_screening_poc.py](test_screening_poc.py): local behaviour checks (no network).
 - [AGENTS.md](AGENTS.md): short agent instructions, including the Nothing Goes Out rule.
+- [BC_INTEGRATION_PITFALLS.md](BC_INTEGRATION_PITFALLS.md): what broke in BC transcript sync, why, and how to catch it early; read before BC changes.
+- `tools/bc_link_check.py`, `tools/bc_readback_check.py`: read-only, masked BC link and readback diagnostics.
 - Local only (ignored, not in the public repo): `PRIVATE_NOTES.md` (real gateway values, internal standards check, ERP pointers), `docs/standards.md`, and the research docs `architecture.md`, `concepts.md`, `decisions.md`, `flows.md`, `manifest.md`, `onboarding.md`.
 
 ## Resume-in-new-chat rule

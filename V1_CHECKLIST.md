@@ -58,6 +58,7 @@ Checked items indicate implementation or verification as stated; live-model evid
 - [x] Verify local behavior suite: 36 tests run (35 pass, one optional PDF test skipped); syntax checks pass. Focused regressions cover Ctrl+C status mapping, transient Windows file-replace locks and relative/full OData links.
 - [x] Sandbox accepted metadata updates and transcript/summary stream writes for a synthetic application (2026-12-17).
 - [x] Read back the stored transcript/summary for the synthetic application: status, mode, session GUID, transcript turns and byte-identical summary match local outputs; no résumé text stored (2026-12-17).
+- [x] Document BC sync pitfalls in `BC_INTEGRATION_PITFALLS.md` and keep masked diagnostics in `tools/` (2026-12-17).
 - [ ] Confirm least-privilege application permissions and the recovery path in the sandbox.
 - [ ] Verify assigned API permissions and recovery behavior in that sandbox before any broader use.
 - [ ] Keep real candidate data, production use and deployment out of scope until HR, security and environment owners approve the required checks.

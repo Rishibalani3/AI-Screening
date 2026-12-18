@@ -1359,6 +1359,22 @@ class ScreeningPocTests(unittest.TestCase):
         self.assertNotIn("resume_text", sent["candidate"])
         self.assertNotIn(transcript["candidate"]["resume_text"], uploads["transcriptStream"].decode("utf-8"))
 
+    def test_s6_design_notes_exist_are_linked_and_hold_no_secrets(self):
+        """S6 is docs only: both design notes exist, start with a purpose line, are linked from the README and
+        keep the no-SAS / placeholder rules (no signatures, keys or connection strings)."""
+        readme = (HERE / "README.md").read_text(encoding="utf-8")
+        for name, phrases in (("AZURE_BLOB_DESIGN.md", ("No SAS", "Entra", "reference", "Retention", "sha256")),
+                              ("COPILOT_MCP_READINESS.md", ("read-only", "Discover Read-Only Objects",
+                                                            "signed-in user", "Sandbox test plan"))):
+            with self.subTest(note=name):
+                text = (HERE / name).read_text(encoding="utf-8")
+                self.assertTrue(text.splitlines()[2].startswith("> Purpose:"))
+                self.assertIn(name, readme)
+                for phrase in phrases:
+                    self.assertIn(phrase.lower(), text.lower())
+                for forbidden in ("sig=", "AccountKey=", "SharedAccessSignature=", "sv=20"):
+                    self.assertNotIn(forbidden, text)
+
     def test_unusable_plan_falls_back_to_one_generic_topic(self):
         FakeModel.mode = "bad_plan"
         code, output, t, _ = self.run_poc()

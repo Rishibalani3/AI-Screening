@@ -11,7 +11,7 @@
 
 ## Current phase & version
 
-`POC` · `v0.3-poc` remains complete and verified · local `v0.4-poc` adds an opt-in Business Central client that writes status, transcript JSON and summary to the application record; a synthetic sandbox write and readback were verified on 2026-12-17, while least-privilege permissions and recovery remain unverified. Plan v3 slices S1 (sync hardening, optional transcript upload), S2 (interview edge cases) and S3 (rerun guard, `--bc-resync`) are done and mock-tested (2026-12-17). S4 is done: the BC extension sync timestamp and message fields were published to the sandbox by the owner and their masked shape checked, and the client supports the optional `BC_FIELD_SYNC_MESSAGE`. The owner verified S4 in the sandbox (status `Completed`, empty sync message, transcript and summary readback matching local). S5 is built locally: a read-only AI Screening UI in the BC extension, with a clean local compile; the owner publishes it and runs the sandbox checks. Then S6 (docs only). `--mode hr` live-tested; the updated ≤220-word, three-section `summary.md` layout verified live and in 18 unit tests; v0.3 code review complete and pushed to GitHub. Codex CLI is the active workflow tool. This is not a production deployment.
+`POC` · `v0.3-poc` remains complete and verified · local `v0.4-poc` adds an opt-in Business Central client that writes status, transcript JSON and summary to the application record; a synthetic sandbox write and readback were verified on 2026-12-17, while least-privilege permissions and recovery remain unverified. Plan v3 slices S1 (sync hardening, optional transcript upload), S2 (interview edge cases) and S3 (rerun guard, `--bc-resync`) are done and mock-tested (2026-12-17). S4 is done: the BC extension sync timestamp and message fields were published to the sandbox by the owner and their masked shape checked, and the client supports the optional `BC_FIELD_SYNC_MESSAGE`. The owner verified S4 in the sandbox (status `Completed`, empty sync message, transcript and summary readback matching local). S5 (read-only AI Screening UI in the BC extension) was published and verified by the owner in the sandbox, including a byte-identical summary download. S6 (docs only) adds `AZURE_BLOB_DESIGN.md` and `COPILOT_MCP_READINESS.md`; plan v3 is complete. `--mode hr` live-tested; the updated ≤220-word, three-section `summary.md` layout verified live and in 18 unit tests; v0.3 code review complete and pushed to GitHub. Codex CLI is the active workflow tool. This is not a production deployment.
 
 ## Confirmed decisions
 
@@ -39,7 +39,8 @@
 
 ## Done / next
 
-- **Done (v0.4-poc S5, 2026-12-17, local compile only):** The BC extension gains a read-only AI Screening UI: a list on the requisition page (status, mode, sync time and message, has summary/transcript; view, download `.md`/`.json` and open-application line actions), an AI Screening group and actions on the application card, a multi-line summary viewer and an assignable view permission set. Downloads stream the stored bytes unchanged. The extension was backed up first; the `alc` compile has 0 errors and 0 warnings. One new Python test proves the uploaded summary is the exact `summary.md` bytes; 78 tests (77 pass, one PDF skip). **Owner next:** publish, assign the permission set, click each action on the synthetic record, and compare the downloaded summary hash with `summary.md`.
+- **Done (v0.4-poc S6, 2026-12-17, docs only):** `AZURE_BLOB_DESIGN.md` (transcripts to a private container, Entra ID with shared key disabled and no SAS, write-once uploads with a SHA-256 check, a BC reference field, retention through lifecycle rules) and `COPILOT_MCP_READINESS.md` (BC MCP facts from Microsoft Learn; gaps: a separate read-only API page with the summary as capped text, a read-only MCP configuration, agent guardrails, a sandbox test plan), linked from the README. One `test_s6_*` doc test; 79 tests (78 pass, one PDF skip). Plan v3 S1–S6 complete. **Next:** owner decisions on the open questions in both notes; sandbox `--bc-resync`; least-privilege permissions.
+- **Done (v0.4-poc S5, 2026-12-17, local compile only; sandbox-verified by the owner):** The BC extension gains a read-only AI Screening UI: a list on the requisition page (status, mode, sync time and message, has summary/transcript; view, download `.md`/`.json` and open-application line actions), an AI Screening group and actions on the application card, a multi-line summary viewer and an assignable view permission set. Downloads stream the stored bytes unchanged. The extension was backed up first; the `alc` compile has 0 errors and 0 warnings. One new Python test proves the uploaded summary is the exact `summary.md` bytes; 78 tests (77 pass, one PDF skip). **Owner next:** publish, assign the permission set, click each action on the synthetic record, and compare the downloaded summary hash with `summary.md`.
 - **Done (v0.4-poc S4 part 2, 2026-12-17, mock-tested):** The fake BC server mirrors the masked sandbox lookup (synthetic names), including the read-only timestamp. Optional `BC_FIELD_SYNC_MESSAGE` sends a note that is cleared on start/`Completed`/`Skipped`, and on `Error` holds the local cause or `Sync failed: ...`. Notes are redacted and capped at 250 characters; the payload is unchanged when the variable is unset. 10 `test_s4_*` tests; 77 tests (76 pass, one PDF skip). **Owner next:** a live run with the variable set, then S5.
 - **Done (v0.4-poc S4 part 1, 2026-12-17, local only):** The BC extension adds a server-set sync timestamp (updated when the screening status changes) and a sync message field, both exposed by the API. The extension was backed up first, and the local AL compile is clean. `tools/bc_link_check.py` now prints property names and types only. Exact objects and versions are in the ignored local notes. **Owner next:** publish to the sandbox and run `bc_link_check.py`; then S4 part 2 (client) follows.
 - **Done (v0.4-poc S3, 2026-12-17, mock-tested):** A record already `Completed` by another session blocks a run before the interview and before the final writes. In both cases nothing is written; `--bc-overwrite` lifts the block. `--bc-resync <run folder>` re-syncs a saved run in one attempt, with no model calls, reusing the recorded status, and gives clear errors for bad folders. `bc_sync.source` is `interview` or `resync`. The fake BC server now keeps the record's status and session. 13 `test_s3_*` tests; 67 tests (66 pass, one PDF skip). Next: S4.
@@ -140,3 +141,45 @@ Read `PROGRESS.md` and `V1_CHECKLIST.md` first, then `PRIVATE_NOTES.md` if it ex
   3. Open the application card and check the AI Screening group and its three actions.
   4. Compare the downloaded summary with the run's `summary.md` using `Get-FileHash`; it must match exactly.
 - **Then:** S6, docs only.
+
+## v0.4-poc S6: Azure Blob and Copilot Studio / BC MCP design notes (2026-12-17, docs only)
+
+> Purpose: Record slice S6 of plan v3, the last slice: two design notes, with no code or extension change. Supersedes the S5 test counts.
+
+- **Before S6:** the owner verified S5 in the sandbox on the synthetic application:
+  - the new extension version is published and the view permission set assigned;
+  - every requisition and application-card action works;
+  - the downloaded summary's SHA-256 matches `summary.md`.
+  - S5 is committed.
+- **`AZURE_BLOB_DESIGN.md` (tracked, placeholders only):**
+  - **What moves:** the transcript moves to a dedicated private container; the summary stays in BC.
+  - **Account:** shared key access disabled, so there are no account or service SAS tokens; user delegation SAS is also not used.
+  - **Identities:** separate writer and reader identities with container-scoped roles (Contributor or custom for the tool, Reader for BC).
+    - The tool uses a managed identity where it can, otherwise client credentials.
+    - BC online has no managed identity, so it uses an app registration whose secret is kept in isolated storage.
+  - **Write and read:** `If-None-Match: *` write-once uploads, with a `sha256` metadata check on resync. BC reference fields hold the storage enum, container-relative path, SHA-256 and stored-at time. BC downloads check the hash.
+  - **Network:** a public endpoint with Entra and RBAC; an Azure Function proxy is the alternative if private networking is required.
+  - **Retention:** lifecycle rules (cool, then delete after `<N>` days, set by HR/legal policy), plus deletion when an application is deleted or anonymized.
+  - **Migration:** dual write, then cutover.
+  - **Open questions:** retention, redundancy, secret storage, networking.
+- **`COPILOT_MCP_READINESS.md` (tracked, placeholders only):**
+  - **Platform facts (Microsoft Learn, read 2026-12-17):**
+    - BC online only; the configuration page and the MCP - Admin permission set.
+    - Per-API operation flags; Discover Read-Only Objects off by default; edit tools blocked unless unblocked.
+    - Tool names `List_<EntitySetName>_PAG<ID>`; a 70-tool Copilot Studio limit and Dynamic Tool Mode; no ListPart/CardPart API subpages.
+    - OAuth with PKCE as the signed-in user; the endpoint and headers.
+    - Planned charges. The docs conflict on whether Copilot Studio needs `TenantId`.
+    - Stream (BLOB) output is not documented.
+  - **Gaps:**
+    - The current API page is the tool's read/write page and exposes the summary only as a stream.
+    - Proposal: a separate read-only API page with the summary as capped text, requisition and application numbers, status fields, and `hasTranscript`. It would exclude transcript content, résumé, contact, salary, HR remarks and the session GUID.
+    - The permission set needs execute on that page.
+  - **Proposed MCP configuration:** one API, read only; discovery and edit tools off; dynamic mode off; not the default configuration.
+  - **Also included:** draft agent guardrails (decision support only, no ranking or hire/reject advice, no protected characteristics, cite application numbers) and a six-step sandbox test plan, including a refused write, a user without permission, and another company.
+- **README:** a "Later design notes (not built)" subsection links both notes.
+- **Test:** one new test, `test_s6_design_notes_exist_are_linked_and_hold_no_secrets`. It checks that the notes exist, have a purpose line and README links, contain the key topics, and hold no SAS, account-key or connection-string patterns.
+- **Results:** 79 tests run (78 pass, one optional PDF test skipped); `py_compile` and the syntax check pass.
+- **Plan v3 status:** S1–S6 are done. Still open:
+  - a sandbox `--bc-resync` check;
+  - least-privilege permissions for the app registration;
+  - owner decisions on the Azure Blob and MCP open questions before any build.

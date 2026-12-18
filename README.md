@@ -230,6 +230,15 @@ its interview, or a missing `summary.md` stops with a clear error and contacts
 nothing. `--bc-resync` cannot be combined with `--role`, `--resume` or
 `--bc-app-no`.
 
+### Later design notes (not built)
+
+- [AZURE_BLOB_DESIGN.md](AZURE_BLOB_DESIGN.md): moving transcripts to Azure Blob
+  Storage, with Microsoft Entra ID auth, no SAS tokens or account keys, a BC
+  reference field (path and SHA-256 hash), and retention.
+- [COPILOT_MCP_READINESS.md](COPILOT_MCP_READINESS.md): what a read-only
+  Copilot Studio agent would need to read screening summaries through the
+  Business Central MCP server, the current gaps, and a sandbox test plan.
+
 ## Scope and validation
 
 Use synthetic data and a non-production endpoint. The model sees the resume and

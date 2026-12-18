@@ -17,11 +17,12 @@ class RequestError extends Error {
   }
 }
 
-async function call(method, path, body) {
+async function call(method, path, body, keepalive = false) {
   let response;
   try {
     response = await fetch(path, {
       method,
+      keepalive,
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: body ? JSON.stringify(body) : undefined,
     });
@@ -70,8 +71,18 @@ function showQuestion(next, message) {
 function render(state, message = "") {
   byId("role").textContent = state.role;
   byId("role").hidden = false;
-  if (state.status === "not_started") return show("welcome", message);
-  if (state.status !== "in_progress") return show("done", message);
+  if (state.status === "not_started") {
+    const deadline = new Date(state.expires_at).toLocaleString([], { dateStyle: "long", timeStyle: "short" });
+    byId("deadline").textContent = `The link works until ${deadline} (your local time).`;
+    byId("deadline").hidden = false;
+    return show("welcome", message);
+  }
+  if (state.status === "completed") {
+    // Starts the review. It goes on if the page is closed, and the server retries it later if it fails.
+    if (state.finish_pending) call("POST", "/api/complete", undefined, true).catch(() => {});
+    return show("done", message);
+  }
+  if (state.status !== "in_progress") return show(state.status); // expired or closed
   if (state.step === "question") return showQuestion(state.question, message);
   show("thinking", message);
   if (state.step === "ready") return run("POST", "/api/next");
@@ -123,6 +134,12 @@ if (!token) {
   byId("start").addEventListener("click", () => {
     show("thinking");
     run("POST", "/api/start");
+  });
+  byId("finish-early").addEventListener("click", () => show("confirm"));
+  byId("keep-going").addEventListener("click", () => show("question"));
+  byId("finish-now").addEventListener("click", () => {
+    sessionStorage.removeItem(draftKey());
+    run("POST", "/api/finish");
   });
   byId("try-again").addEventListener("click", () => run("GET", "/api/state"));
   byId("answer-form").addEventListener("submit", sendAnswer);

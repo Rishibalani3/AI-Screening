@@ -26,6 +26,7 @@
         <li>There are up to 6 questions.</li>
         <li>Each answer can be up to 4,000 characters. You cannot change an answer after you send it.</li>
         <li>Sent answers are saved. You can close this page and continue later with the same link.</li>
+        <li id="deadline" hidden></li>
         <li>A person reviews your answers. The AI does not make a hiring decision.</li>
       </ul>
       <p class="note">This is a test version. Please use made-up details only.</p>
@@ -43,6 +44,17 @@
           <button id="send" type="submit">Send answer</button>
         </div>
       </form>
+      <button id="finish-early" class="quiet" type="button">Finish early</button>
+    </section>
+
+    <section id="confirm" hidden>
+      <h1 tabindex="-1">Finish the interview now?</h1>
+      <p>The answers you have sent will be reviewed. Text you have not sent will not be included, and you cannot
+        come back to answer more questions.</p>
+      <div class="row start">
+        <button id="finish-now" type="button">Finish interview</button>
+        <button id="keep-going" class="quiet" type="button">Keep answering</button>
+      </div>
     </section>
 
     <section id="thinking" hidden>
@@ -59,6 +71,18 @@
     <section id="done" hidden>
       <h1 tabindex="-1">Thank you, you are finished</h1>
       <p>All your answers are saved. You can close this page.</p>
+    </section>
+
+    <section id="expired" hidden>
+      <h1 tabindex="-1">This interview link has expired</h1>
+      <p>Any answers you sent before it expired are saved. If you need more time, contact the person who invited
+        you.</p>
+    </section>
+
+    <section id="closed" hidden>
+      <h1 tabindex="-1">This link is no longer active</h1>
+      <p>If you received a newer invitation, please use the link in it. Otherwise, contact the person who invited
+        you.</p>
     </section>
 
     <section id="invalid" hidden>

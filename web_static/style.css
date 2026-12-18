@@ -64,6 +64,9 @@ button {
   font-weight: 600;
   cursor: pointer;
 }
+button.quiet { background: transparent; color: var(--action); box-shadow: inset 0 0 0 1px var(--line); }
+#finish-early { margin-top: 2rem; }
+.row.start { justify-content: flex-start; margin-top: 1.5rem; }
 button:hover { filter: brightness(1.1); }
 button:focus-visible, textarea:focus-visible { outline: 3px solid var(--action); outline-offset: 2px; }
 .message:empty { display: none; }

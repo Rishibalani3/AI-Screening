@@ -11,7 +11,7 @@
 
 ## Current phase & version
 
-**Phase 2 (V1) started 2026-12-18:** P2-S1 (local browser interview) is built and tested locally and awaits the owner's review; P2-S2 has not started. See the last section.
+**Phase 2 (V1) started 2026-12-18:** P2-S1 (local browser interview) is done and owner-verified against the real gateway. P2-S2 (invites, endings, sync with retry) is built and tested locally and awaits the owner's review, including a sandbox sync. P2-S3 has not started. See the last two sections.
 
 `POC` · `v0.3-poc` remains complete and verified · local `v0.4-poc` adds an opt-in Business Central client that writes status, transcript JSON and summary to the application record; a synthetic sandbox write and readback were verified on 2026-12-17, while least-privilege permissions and recovery remain unverified. Plan v3 slices S1 (sync hardening, optional transcript upload), S2 (interview edge cases) and S3 (rerun guard, `--bc-resync`) are done and mock-tested (2026-12-17). S4 is done: the BC extension sync timestamp and message fields were published to the sandbox by the owner and their masked shape checked, and the client supports the optional `BC_FIELD_SYNC_MESSAGE`. The owner verified S4 in the sandbox (status `Completed`, empty sync message, transcript and summary readback matching local). S5 (read-only AI Screening UI in the BC extension) was published and verified by the owner in the sandbox, including a byte-identical summary download. S6 (docs only) adds `AZURE_BLOB_DESIGN.md` and `COPILOT_MCP_READINESS.md`; plan v3 is complete. `--mode hr` live-tested; the updated ≤220-word, three-section `summary.md` layout verified live and in 18 unit tests; v0.3 code review complete and pushed to GitHub. Codex CLI is the active workflow tool. This is not a production deployment.
 
@@ -41,6 +41,7 @@
 
 ## Done / next
 
+- **Done (P2-S2, 2026-12-18, local only):** invite and clean-up API with a service key, 7-day expiry, reissue, finish early, abandoned interviews, shared review, and sync with retry through the existing `sync_to_bc()`. 79 existing tests unchanged (78 pass, one PDF skip) plus 49 web tests. **Next:** owner review and one synthetic sandbox sync from the web flow, then P2-S3.
 - **Done (P2-S1, 2026-12-18, local only):** shared resumable step engine, candidate web page, SQLite session store and hand-made links. 79 existing tests unchanged (78 pass, one PDF skip) plus 25 web tests. **Next:** owner review and a live synthetic browser run, then P2-S2.
 - **Done (v0.4-poc S6, 2026-12-17, docs only):** `AZURE_BLOB_DESIGN.md` (transcripts to a private container, Entra ID with shared key disabled and no SAS, write-once uploads with a SHA-256 check, a BC reference field, retention through lifecycle rules) and `COPILOT_MCP_READINESS.md` (BC MCP facts from Microsoft Learn; gaps: a separate read-only API page with the summary as capped text, a read-only MCP configuration, agent guardrails, a sandbox test plan), linked from the README. One `test_s6_*` doc test; 79 tests (78 pass, one PDF skip). Plan v3 S1–S6 complete. **Next:** owner decisions on the open questions in both notes; sandbox `--bc-resync`; least-privilege permissions.
 - **Done (v0.4-poc S5, 2026-12-17, local compile only; sandbox-verified by the owner):** The BC extension gains a read-only AI Screening UI: a list on the requisition page (status, mode, sync time and message, has summary/transcript; view, download `.md`/`.json` and open-application line actions), an AI Screening group and actions on the application card, a multi-line summary viewer and an assignable view permission set. Downloads stream the stored bytes unchanged. The extension was backed up first; the `alc` compile has 0 errors and 0 warnings. One new Python test proves the uploaded summary is the exact `summary.md` bytes; 78 tests (77 pass, one PDF skip). **Owner next:** publish, assign the permission set, click each action on the synthetic record, and compare the downloaded summary hash with `summary.md`.
@@ -203,3 +204,22 @@ Read `PROGRESS.md` and `V1_CHECKLIST.md` first, then `PRIVATE_NOTES.md` if it ex
 - **Verification:** `test_screening_poc` still runs 79 tests unchanged (78 pass, one optional PDF skip). `test_web_app` adds 25, including identical model requests from the web and terminal flows in six fake-model modes. The page was also driven in headless Edge with the fake model. No live model run yet.
 - **Not built yet:** review, BC sync, link expiry, reissue, finish early and abandon (P2-S2); hosting (P2-S3); BC invite and email (P2-S4); hardening (P2-S5).
 - **Open before P2-S3:** gateway approval for a hosted app, and data location (neither Render nor Neon lists a Canadian region).
+
+## Phase 2 P2-S2: invites, endings and sync (2026-12-18, local only)
+
+> Purpose: Record the second Phase 2 slice: invite API, expiry, reissue, finish early, abandoned interviews, review and Business Central sync with retry. Supersedes the P2-S1 test counts.
+
+- **Before P2-S2:** the owner verified P2-S1 against the real gateway (refresh, thank-you page, no token in the server log) and committed it.
+- **Invites (`web_app.py`):** `POST /api/invites` takes the application number, role, mode, PDF résumé and optional `overwrite`, and returns the link and its 7-day expiry. It does not contact Business Central, because the caller is a Business Central session.
+- **Service key:** `WEB_SERVICE_KEY` (at least 32 characters) protects the invite and clean-up calls. It cannot open an interview, and link tokens cannot make service calls.
+- **Reissue:** a new link cancels earlier ones for the application in the same transaction. Replacing a started or finished interview needs `overwrite`; its unsynced answers are then not sent.
+- **Endings:** completed or finished early with answers is `Completed` with a review; finished early with none is `Skipped`; expired after Start is `Skipped`, with a review only if there are answers; never started leaves the record alone.
+- **Finishing (`web_finish.py`):** the finished page calls `POST /api/complete`; `POST /api/sweep` or `python web_app.py sweep` closes expired interviews and retries. Limits: one attempt at a time (600-second lease), at least 10 minutes apart, 24 attempts.
+- **Reused unchanged:** `bc_setup()`, `sync_to_bc()`, `bc_remote_status()`, the rerun guard, ETag checks, upload order, redacted notes and all of `bc_client.py`. `generate_review()` was moved out of `run_interview()` so the terminal and web share it.
+- **Store (`web_store.py`):** new columns for expiry, application, status, due time and server-side notes. A P2-S1 database is upgraded in place.
+- **Verification:** 79 existing tests unchanged (78 pass, one optional PDF skip) and 49 web tests. Eight deliberately broken rules were each caught by a test. The new screens were driven in headless Edge, and the real server was run with the fake model and fake Business Central. No live Business Central run yet.
+- **For P2-S4 (Business Central side):**
+  - The sync writes to the application record from its own session, so the invite and job queue code must not hold a lock on it while calling the app.
+  - If HR replaces an interview that was only `In Progress`, the record keeps that status until the new candidate clicks Start. The invite action should reset it to `Not Started`.
+  - A clean-up call can outlast the caller's timeout; the work still continues and is saved.
+- **For P2-S5:** delete résumés and answers after a confirmed sync, including cancelled sessions, and add a way to restart a session that used all 24 attempts.

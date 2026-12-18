@@ -78,8 +78,9 @@ Checked items indicate implementation or verification as stated; live-model evid
 
 - [x] Owner approved the free pilot stack, the abandoned-session status mapping and the interview defaults (2026-12-18).
 - [x] P2-S1 local browser interview (2026-12-18): shared resumable step engine, candidate page, SQLite store and hand-made local link; 79 existing tests unchanged (78 pass, one PDF skip), 25 new `test_web_app` tests, and a headless Edge check with the fake model.
-- [ ] Owner: review P2-S1, including a live synthetic browser run against the gateway.
-- [ ] P2-S2 invites and completion: invite API, expiry, reissue, finish early, abandon, review, BC sync with retry.
+- [x] Owner: verified P2-S1 against the real gateway and committed it (2026-12-18).
+- [x] P2-S2 invites and completion (2026-12-18): invite and clean-up API with a service key, 7-day expiry, reissue, finish early, abandoned interviews, review, BC sync with retry; 79 existing tests unchanged (78 pass, one PDF skip), 49 web tests. Mock-only for Business Central.
+- [ ] Owner: review P2-S2, including synthetic sandbox runs that end as `Completed` and as `Skipped`.
 - [ ] P2-S3 free hosting: Render and Neon, synthetic data only.
 - [ ] P2-S4 BC trigger: invite action, email, setup page, hourly job queue entry.
 - [ ] P2-S5 full UAT and hardening.
@@ -97,6 +98,7 @@ Checked items indicate implementation or verification as stated; live-model evid
 | Version | Date | Change |
 | --- | --- | --- |
 | `v0.1-poc` | 2026-12-07 | Initial lean POC scope; nothing built. |
+| `v1.0-dev` | 2026-12-18 | P2-S2: invite and clean-up API, link expiry, reissue, finish early, abandoned interviews, shared review and BC sync with retry. Local suites: 79 existing tests (78 passed, one skipped) and 49 web tests. |
 | `v1.0-dev` | 2026-12-18 | P2-S1: shared resumable step engine, candidate web page, SQLite session store and local links. Local suites: 79 existing tests (78 passed, one skipped) and 25 web tests. |
 | `v0.1-poc` | 2026-12-07 | Added the minimal Python terminal prototype, synthetic resume, API configuration instructions, optional PDF dependency and ignored per-session transcript/summary output. Syntax validated; behavioral/live endpoint checks pending. |
 | `v0.1-poc` | 2026-12-07 | Added Responses API and custom key-header support for an Azure APIM gateway; recorded the applicable internal-standards subset. Mock-server tests passed; live trial pending. |

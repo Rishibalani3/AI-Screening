@@ -232,8 +232,8 @@ nothing. `--bc-resync` cannot be combined with `--role`, `--resume` or
 
 ## Candidate web interview (Phase 2, local only)
 
-> Status: slice P2-S1. Runs on this computer with synthetic data. It has no review,
-> Business Central sync, link expiry, finish-early button or hosting yet.
+> Status: slices P2-S1 and P2-S2. Runs on this computer with synthetic data. Hosting, and
+> the invite button and email in Business Central, are later slices.
 
 The candidate opens a link, clicks **Start interview** and answers one question at a
 time in the browser. The web app uses the same step engine, prompts and rules as the
@@ -261,11 +261,58 @@ python .\web_app.py link --role "Junior Python Developer" --resume ".\test_resum
   and `exit` are ordinary answers here; they are commands only in the terminal.
 - **Model errors:** the candidate sees a short message and a Try again button. Details go
   to the server log only.
+- **Expiry:** links last 7 days (`--valid-minutes` changes this for a test). The candidate
+  can come back until then. After that, no more answers are accepted.
 - **Storage:** a SQLite file in `%LOCALAPPDATA%\ai-screening\`, outside the repository.
   Set `WEB_DB_PATH` to use another file. It is not encrypted; delete it to remove all
   local sessions, including the synthetic résumés in them.
 - The server accepts connections from this computer only and uses Flask's development
   server. Do not expose it to a network.
+
+### Endings and Business Central sync
+
+Add `--bc-app-no "<application-number>"` to the `link` command, and set the `BC_*`
+variables from the sync section above in the server's window. The record is set to
+`In Progress` when the candidate clicks Start, not when the link is made or opened.
+
+| Ending | Review | Business Central status |
+| --- | --- | --- |
+| All questions answered | Yes | `Completed` |
+| **Finish early** clicked, with answers | Yes | `Completed` (same as `done` in the terminal) |
+| **Finish early** clicked, no answers | No | `Skipped` |
+| Link expired after Start, with answers | Yes, with a line saying it was not finished | `Skipped` |
+| Link expired after Start, no answers | No | `Skipped` |
+| Never started | No | Unchanged (`Not Started`) |
+
+- The finished page starts the review and sync, which continue if the candidate closes it.
+  The candidate never sees their outcome.
+- If the review or sync fails, the record shows `Error` with a note when it can be reached.
+  The clean-up run tries again, at most 24 times and at least 10 minutes apart. A finished
+  review is kept, so a retry does not pay for it again.
+- The clean-up run also closes expired interviews. It will be called hourly by Business
+  Central; until then, run it by hand with the `POC_*` and `BC_*` variables set:
+
+```powershell
+python .\web_app.py sweep
+```
+
+- The rerun guard is unchanged. If the record is already `Completed` for another session,
+  the candidate sees that the link is no longer active, and nothing is written. Add
+  `--bc-overwrite` to the `link` command to replace it.
+- One application has one working link. A new link cancels the earlier one; if that
+  interview was started or finished, `--bc-overwrite` is required and its unsynced answers
+  are not sent.
+
+### Calls from Business Central
+
+Set `WEB_SERVICE_KEY` (at least 32 random characters) in the server's window to turn on two
+calls. Both need `Authorization: Bearer <service key>`. Never commit this key. Set
+`WEB_PUBLIC_URL` to the site's https address once it is hosted; links are built from it.
+
+| Call | Purpose |
+| --- | --- |
+| `POST /api/invites` | JSON with `application_no`, `role`, `mode`, `resume_base64` (a text-based PDF up to 2 MB) and optional `overwrite`. Returns `link` and `expires_at`. Returns 409 `interview_exists` if a started or finished interview would be replaced without `overwrite`. |
+| `POST /api/sweep` | The clean-up run. Returns counts only. |
 
 ## Later design notes (not built)
 
@@ -297,7 +344,9 @@ python -m unittest -v test_web_app      # needs requirements-web.txt
 
 The web tests cover token hashing, refresh, restart, double submit, the answer cap,
 `[[NEXT_TOPIC]]`, model errors, crash recovery, and that the web and terminal interviews send
-identical model requests. The terminal tests are described next.
+identical model requests and produce the same summary. With the fake Business Central they
+also cover invites, the service key, reissue, expiry, every ending in the table above, the
+rerun guard, sync and review retries, and a server stopped in the middle of a sync. The terminal tests are described next.
 
 They cover the topic plan and follow-up limits, the zero-answer exit, `[[NEXT_TOPIC]]`
 handling on openings and mid-text, the 4,000-character answer cap, `Topic X of Y`

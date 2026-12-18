@@ -412,6 +412,19 @@ def record_answer(turn, answer):
     return truncated
 
 
+def generate_review(session, settings, note=""):
+    """Ask the model for the review and return the full summary text. note is an optional line above it."""
+    review = call_model(settings, [
+        {"role": "system", "content": REVIEW_PROMPT},
+        {"role": "user", "content": json.dumps({
+            "role": session["job"]["title"], "resume": session["candidate"]["resume_text"],
+            "mode": session["mode"], "topics": session["plan"]["topics"], "questions": session["turns"],
+        }, ensure_ascii=False)},
+    ])
+    note = f"{note}\n\n" if note else ""
+    return f"# Review summary\n\nInterview mode: {session['mode']}\n\n{note}{review}\n"
+
+
 def bc_remote_status(session, summary_error, review_path):
     """Map the local outcome to the BC screening status: Skipped, Completed or Error."""
     if session["status"] == "interrupted":
@@ -638,7 +651,6 @@ def run_interview(role, path, resume, settings, topic_count, follow_ups, mode, b
             save_text(review_path, fallback_review(session))
             print(f"\nSaved transcript: {folder / 'transcript.json'}\nSaved summary: {review_path}")
             return 1  # The rerun guard stopped the run before the interview; no model calls were made.
-    context = {"role": role, "resume": resume}
     exit_code = 0
     summary_error = False
     pending_error = None  # A file or unexpected error, re-raised after the BC record is closed out.
@@ -700,13 +712,7 @@ def run_interview(role, path, resume, settings, topic_count, follow_ups, mode, b
     elif session["status"] in {"user_finished", "completed"} and pending_error is None:
         print("\nGenerating the review summary...", flush=True)
         try:
-            review = call_model(settings, [
-                {"role": "system", "content": REVIEW_PROMPT},
-                {"role": "user", "content": json.dumps({
-                    **context, "mode": mode, "topics": session["plan"]["topics"], "questions": session["turns"],
-                }, ensure_ascii=False)},
-            ])
-            save_text(review_path, f"# Review summary\n\nInterview mode: {mode}\n\n{review}\n")
+            save_text(review_path, generate_review(session, settings))
             session["review"] = "generated"
         except PocError as exc:
             print(f"Summary error: {exc} Transcript and fallback summary are saved.", file=sys.stderr)

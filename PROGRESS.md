@@ -11,6 +11,8 @@
 
 ## Current phase & version
 
+**Phase 2 (V1) started 2026-12-18:** P2-S1 (local browser interview) is built and tested locally and awaits the owner's review; P2-S2 has not started. See the last section.
+
 `POC` · `v0.3-poc` remains complete and verified · local `v0.4-poc` adds an opt-in Business Central client that writes status, transcript JSON and summary to the application record; a synthetic sandbox write and readback were verified on 2026-12-17, while least-privilege permissions and recovery remain unverified. Plan v3 slices S1 (sync hardening, optional transcript upload), S2 (interview edge cases) and S3 (rerun guard, `--bc-resync`) are done and mock-tested (2026-12-17). S4 is done: the BC extension sync timestamp and message fields were published to the sandbox by the owner and their masked shape checked, and the client supports the optional `BC_FIELD_SYNC_MESSAGE`. The owner verified S4 in the sandbox (status `Completed`, empty sync message, transcript and summary readback matching local). S5 (read-only AI Screening UI in the BC extension) was published and verified by the owner in the sandbox, including a byte-identical summary download. S6 (docs only) adds `AZURE_BLOB_DESIGN.md` and `COPILOT_MCP_READINESS.md`; plan v3 is complete. `--mode hr` live-tested; the updated ≤220-word, three-section `summary.md` layout verified live and in 18 unit tests; v0.3 code review complete and pushed to GitHub. Codex CLI is the active workflow tool. This is not a production deployment.
 
 ## Confirmed decisions
@@ -39,6 +41,7 @@
 
 ## Done / next
 
+- **Done (P2-S1, 2026-12-18, local only):** shared resumable step engine, candidate web page, SQLite session store and hand-made links. 79 existing tests unchanged (78 pass, one PDF skip) plus 25 web tests. **Next:** owner review and a live synthetic browser run, then P2-S2.
 - **Done (v0.4-poc S6, 2026-12-17, docs only):** `AZURE_BLOB_DESIGN.md` (transcripts to a private container, Entra ID with shared key disabled and no SAS, write-once uploads with a SHA-256 check, a BC reference field, retention through lifecycle rules) and `COPILOT_MCP_READINESS.md` (BC MCP facts from Microsoft Learn; gaps: a separate read-only API page with the summary as capped text, a read-only MCP configuration, agent guardrails, a sandbox test plan), linked from the README. One `test_s6_*` doc test; 79 tests (78 pass, one PDF skip). Plan v3 S1–S6 complete. **Next:** owner decisions on the open questions in both notes; sandbox `--bc-resync`; least-privilege permissions.
 - **Done (v0.4-poc S5, 2026-12-17, local compile only; sandbox-verified by the owner):** The BC extension gains a read-only AI Screening UI: a list on the requisition page (status, mode, sync time and message, has summary/transcript; view, download `.md`/`.json` and open-application line actions), an AI Screening group and actions on the application card, a multi-line summary viewer and an assignable view permission set. Downloads stream the stored bytes unchanged. The extension was backed up first; the `alc` compile has 0 errors and 0 warnings. One new Python test proves the uploaded summary is the exact `summary.md` bytes; 78 tests (77 pass, one PDF skip). **Owner next:** publish, assign the permission set, click each action on the synthetic record, and compare the downloaded summary hash with `summary.md`.
 - **Done (v0.4-poc S4 part 2, 2026-12-17, mock-tested):** The fake BC server mirrors the masked sandbox lookup (synthetic names), including the read-only timestamp. Optional `BC_FIELD_SYNC_MESSAGE` sends a note that is cleared on start/`Completed`/`Skipped`, and on `Error` holds the local cause or `Sync failed: ...`. Notes are redacted and capped at 250 characters; the payload is unchanged when the variable is unset. 10 `test_s4_*` tests; 77 tests (76 pass, one PDF skip). **Owner next:** a live run with the variable set, then S5.
@@ -183,3 +186,20 @@ Read `PROGRESS.md` and `V1_CHECKLIST.md` first, then `PRIVATE_NOTES.md` if it ex
   - a sandbox `--bc-resync` check;
   - least-privilege permissions for the app registration;
   - owner decisions on the Azure Blob and MCP open questions before any build.
+
+## Phase 2 P2-S1: local browser interview (2026-12-18, local only)
+
+> Purpose: Record the first Phase 2 slice: a resumable step engine, the candidate page and a local session store.
+
+- **Approved by the owner (2026-12-18):**
+  - Render Free, Neon Free Postgres, Flask and gunicorn, with plain HTML/CSS/JS from the same app; SQLite for local work and tests; BC for email and the hourly clean-up; synthetic data only.
+  - Status mapping: completed is `Completed` with a review; abandoned with answers is `Skipped` with a review; abandoned with no answers is `Skipped` without one; never opened stays `Not Started`.
+  - Defaults: 7-day link, resume until expiry, 3 topics with 1 follow-up, HR picks the mode.
+- **Step engine (`screening_poc.py`):** `plan_topics()`, `interview_messages()`, `next_turn()`, `topic_position()` and `record_answer()` replace the loop inside `run_interview()`. The model conversation is rebuilt from the saved session, so any process can continue it. The terminal script uses the same functions.
+- **Web app (`web_app.py`, `web_static/`):** the page plus `GET /api/state` and `POST /api/start`, `/api/next`, `/api/answer`. `link` makes a local link and `serve` runs the server on this computer only.
+- **Store (`web_store.py`):** one SQLite row per session, keyed by the token's SHA-256 hash. Every change is one write transaction. A 240-second lease lets one request at a time call the model; a late result is dropped if the lease was lost.
+- **Rules kept:** `[[NEXT_TOPIC]]`, the 4,000-character cap, all prompts and guardrails. `bc_client.py`, the rerun guard, ETag checks and the BC extension are unchanged.
+- **Difference from the terminal:** `done` and `exit` are ordinary answers on the web; a finish-early button comes in P2-S2.
+- **Verification:** `test_screening_poc` still runs 79 tests unchanged (78 pass, one optional PDF skip). `test_web_app` adds 25, including identical model requests from the web and terminal flows in six fake-model modes. The page was also driven in headless Edge with the fake model. No live model run yet.
+- **Not built yet:** review, BC sync, link expiry, reissue, finish early and abandon (P2-S2); hosting (P2-S3); BC invite and email (P2-S4); hardening (P2-S5).
+- **Open before P2-S3:** gateway approval for a hosted app, and data location (neither Render nor Neon lists a Canadian region).

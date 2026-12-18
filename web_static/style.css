@@ -1,0 +1,70 @@
+/* Purpose: plain, readable styling for the candidate interview page (Phase 2), light and dark, phone to desktop. */
+:root {
+  color-scheme: light dark;
+  --page: #f3f5f7;
+  --ink: #17212b;
+  --quiet: #52616f;
+  --line: #8794a1;
+  --field: #ffffff;
+  --action: #14577f;
+  --action-ink: #ffffff;
+  --warn: #9a3412;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #141a20;
+    --ink: #e8edf1;
+    --quiet: #a9b6c1;
+    --line: #6b7a88;
+    --field: #1d252d;
+    --action: #8cc8ec;
+    --action-ink: #10202b;
+    --warn: #fdba8c;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 1.0625rem/1.55 system-ui, "Segoe UI", sans-serif;
+}
+main { max-width: 42rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+.role { margin: 0 0 2rem; padding-bottom: .75rem; border-bottom: 1px solid var(--line); font-weight: 600; }
+h1 { margin: 0 0 1rem; font-size: 1.5rem; line-height: 1.35; font-weight: 600; overflow-wrap: anywhere; }
+h1:focus { outline: none; }
+#question-text { white-space: pre-line; font-size: 1.3rem; }
+li { margin-bottom: .4rem; }
+.progress, .counter { color: var(--quiet); font-size: .9375rem; }
+.progress { margin: 0 0 .5rem; overflow-wrap: anywhere; }
+.note { font-weight: 600; }
+label { display: block; margin: 1.5rem 0 .4rem; font-weight: 600; }
+textarea {
+  width: 100%;
+  padding: .75rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--field);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+.row { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; justify-content: space-between; margin-top: .75rem; }
+.counter { margin: 0; font-variant-numeric: tabular-nums; }
+.counter.over { color: var(--warn); font-weight: 600; }
+button {
+  min-height: 2.75rem;
+  padding: .55rem 1.3rem;
+  border: 0;
+  border-radius: 6px;
+  background: var(--action);
+  color: var(--action-ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+button:hover { filter: brightness(1.1); }
+button:focus-visible, textarea:focus-visible { outline: 3px solid var(--action); outline-offset: 2px; }
+.message:empty { display: none; }
+.message { margin-top: 1.5rem; padding-left: .75rem; border-left: 3px solid var(--warn); }

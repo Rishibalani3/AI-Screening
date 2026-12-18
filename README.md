@@ -230,7 +230,44 @@ its interview, or a missing `summary.md` stops with a clear error and contacts
 nothing. `--bc-resync` cannot be combined with `--role`, `--resume` or
 `--bc-app-no`.
 
-### Later design notes (not built)
+## Candidate web interview (Phase 2, local only)
+
+> Status: slice P2-S1. Runs on this computer with synthetic data. It has no review,
+> Business Central sync, link expiry, finish-early button or hosting yet.
+
+The candidate opens a link, clicks **Start interview** and answers one question at a
+time in the browser. The web app uses the same step engine, prompts and rules as the
+terminal script, with 3 topics and 1 follow-up each.
+
+```powershell
+python -m pip install -r requirements-web.txt
+
+# Window 1: set the POC_* variables as for the terminal script, then start the server.
+python .\web_app.py serve
+
+# Window 2: create a link (add --mode hr or --mode mixed if needed) and open it in a browser.
+python .\web_app.py link --role "Junior Python Developer" --resume ".\test_resumes\sample_resume.md"
+```
+
+- **Link:** the token comes after `#`, so it is not sent in the URL or written to server
+  logs. Only its SHA-256 hash is stored, so a lost link cannot be shown again. Opening
+  the link changes nothing until Start is clicked.
+- **Saving:** each answer is saved before the model is called. The candidate can refresh,
+  close the page or come back after a server restart, and continues at the same question.
+- **Double clicks and second tabs:** the first answer to a question stands, and only one
+  request at a time calls the model for a session. If the server stops during a model
+  call, the session continues after at most 4 minutes.
+- **Answers:** the 4,000-character cap applies, with a live counter and a notice. `done`
+  and `exit` are ordinary answers here; they are commands only in the terminal.
+- **Model errors:** the candidate sees a short message and a Try again button. Details go
+  to the server log only.
+- **Storage:** a SQLite file in `%LOCALAPPDATA%\ai-screening\`, outside the repository.
+  Set `WEB_DB_PATH` to use another file. It is not encrypted; delete it to remove all
+  local sessions, including the synthetic résumés in them.
+- The server accepts connections from this computer only and uses Flask's development
+  server. Do not expose it to a network.
+
+## Later design notes (not built)
 
 - [AZURE_BLOB_DESIGN.md](AZURE_BLOB_DESIGN.md): moving transcripts to Azure Blob
   Storage, with Microsoft Entra ID auth, no SAS tokens or account keys, a BC
@@ -246,8 +283,8 @@ answers; it is prompted to ask job-related questions and summarize answer eviden
 for a human, with no resume scoring, ranking or hiring recommendation. Model
 instructions are not a guarantee of content quality; the owner reviews outputs.
 
-No portal, production ERP integration, fixed question bank, database, retry
-service or production deployment is included. The optional Business Central
+No production ERP integration, fixed question bank, retry service or production
+deployment is included. The candidate web interview is local only. The optional Business Central
 adapter is a non-production experiment only; published metadata, sandbox stream
 behavior, permissions and recovery remain unverified.
 
@@ -255,7 +292,12 @@ Local checks (standard library, fake model server, no network, synthetic data):
 
 ```powershell
 python -m unittest -v test_screening_poc
+python -m unittest -v test_web_app      # needs requirements-web.txt
 ```
+
+The web tests cover token hashing, refresh, restart, double submit, the answer cap,
+`[[NEXT_TOPIC]]`, model errors, crash recovery, and that the web and terminal interviews send
+identical model requests. The terminal tests are described next.
 
 They cover the topic plan and follow-up limits, the zero-answer exit, `[[NEXT_TOPIC]]`
 handling on openings and mid-text, the 4,000-character answer cap, `Topic X of Y`

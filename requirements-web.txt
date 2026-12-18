@@ -1,0 +1,4 @@
+# Candidate web interview (Phase 2). The terminal script does not need this file.
+# gunicorn and the Postgres driver are added with hosting (P2-S3); gunicorn does not run on Windows.
+Flask==3.0.0
+pypdf==5.1.0

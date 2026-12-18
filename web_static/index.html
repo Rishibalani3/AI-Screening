@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<!-- Purpose: candidate interview page (Phase 2). app.js shows one section at a time; no data is in this file. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Screening interview</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <p id="role" class="role" hidden></p>
+
+    <section id="loading">
+      <h1 tabindex="-1">Opening your interview</h1>
+      <noscript><p>This page needs JavaScript. Please turn it on and reload.</p></noscript>
+    </section>
+
+    <section id="welcome" hidden>
+      <h1 tabindex="-1">Your screening interview</h1>
+      <p>You will answer a few questions in writing, one at a time. An AI assistant asks them, based on the role and
+        your résumé.</p>
+      <ul>
+        <li>There are up to 6 questions.</li>
+        <li>Each answer can be up to 4,000 characters. You cannot change an answer after you send it.</li>
+        <li>Sent answers are saved. You can close this page and continue later with the same link.</li>
+        <li>A person reviews your answers. The AI does not make a hiring decision.</li>
+      </ul>
+      <p class="note">This is a test version. Please use made-up details only.</p>
+      <button id="start" type="button">Start interview</button>
+    </section>
+
+    <section id="question" hidden>
+      <p id="progress" class="progress"></p>
+      <h1 id="question-text" tabindex="-1"></h1>
+      <form id="answer-form">
+        <label for="answer">Your answer</label>
+        <textarea id="answer" rows="9" aria-describedby="counter"></textarea>
+        <div class="row">
+          <p id="counter" class="counter"></p>
+          <button id="send" type="submit">Send answer</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="thinking" hidden>
+      <h1 tabindex="-1">Preparing your next question</h1>
+      <p>This can take up to a minute. Your answers so far are saved.</p>
+    </section>
+
+    <section id="retry" hidden>
+      <h1 tabindex="-1">We could not load the next step</h1>
+      <p>Answers you have already sent are saved.</p>
+      <button id="try-again" type="button">Try again</button>
+    </section>
+
+    <section id="done" hidden>
+      <h1 tabindex="-1">Thank you, you are finished</h1>
+      <p>All your answers are saved. You can close this page.</p>
+    </section>
+
+    <section id="invalid" hidden>
+      <h1 tabindex="-1">This link does not work</h1>
+      <p>Check that you opened the full link from your invitation. If it still does not work, contact the person who
+        invited you.</p>
+    </section>
+
+    <p id="message" class="message" role="status"></p>
+  </main>
+</body>
+</html>

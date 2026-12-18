@@ -74,6 +74,18 @@ Checked items indicate implementation or verification as stated; live-model evid
 - [ ] Verify assigned API permissions and recovery behavior in that sandbox before any broader use.
 - [ ] Keep real candidate data, production use and deployment out of scope until HR, security and environment owners approve the required checks.
 
+## Phase 2 (V1): BC-triggered candidate web interview
+
+- [x] Owner approved the free pilot stack, the abandoned-session status mapping and the interview defaults (2026-12-18).
+- [x] P2-S1 local browser interview (2026-12-18): shared resumable step engine, candidate page, SQLite store and hand-made local link; 79 existing tests unchanged (78 pass, one PDF skip), 25 new `test_web_app` tests, and a headless Edge check with the fake model.
+- [ ] Owner: review P2-S1, including a live synthetic browser run against the gateway.
+- [ ] P2-S2 invites and completion: invite API, expiry, reissue, finish early, abandon, review, BC sync with retry.
+- [ ] P2-S3 free hosting: Render and Neon, synthetic data only.
+- [ ] P2-S4 BC trigger: invite action, email, setup page, hourly job queue entry.
+- [ ] P2-S5 full UAT and hardening.
+- [ ] Owner, before P2-S3: gateway approval for a hosted app; data location outside Canada.
+- [ ] Owner, before real candidates: HR, security and privacy approval, candidate notice, opt-out or accommodation contact, retention days and a production host.
+
 ## Pre-Release / Hardening
 
 - [ ] Plan production reliability, retries, failure handling and edge-case recovery.
@@ -85,6 +97,7 @@ Checked items indicate implementation or verification as stated; live-model evid
 | Version | Date | Change |
 | --- | --- | --- |
 | `v0.1-poc` | 2026-12-07 | Initial lean POC scope; nothing built. |
+| `v1.0-dev` | 2026-12-18 | P2-S1: shared resumable step engine, candidate web page, SQLite session store and local links. Local suites: 79 existing tests (78 passed, one skipped) and 25 web tests. |
 | `v0.1-poc` | 2026-12-07 | Added the minimal Python terminal prototype, synthetic resume, API configuration instructions, optional PDF dependency and ignored per-session transcript/summary output. Syntax validated; behavioral/live endpoint checks pending. |
 | `v0.1-poc` | 2026-12-07 | Added Responses API and custom key-header support for an Azure APIM gateway; recorded the applicable internal-standards subset. Mock-server tests passed; live trial pending. |
 | `v0.1-poc` | 2026-12-07 | Live synthetic trial completed and reviewed on the APIM gateway's routine model (`responses`); end-to-end flow working. Breadth-vs-depth tuning added to Later-V2; edge-case/PDF testing deferred. No code changes. |

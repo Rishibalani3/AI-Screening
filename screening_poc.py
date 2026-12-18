@@ -336,6 +336,82 @@ def opening_question(settings, messages, topic):
                         f"{json.dumps(topic['name'], ensure_ascii=False)}.")
 
 
+def plan_topics(session, settings, topic_count):
+    """Ask the model for the topic plan and store it in the session (generic topics if it is unusable)."""
+    mode = session["mode"]
+    context = {"role": session["job"]["title"], "resume": session["candidate"]["resume_text"]}
+    plan_text = call_model(settings, [
+        {"role": "system", "content": PLAN_PROMPT.format(count=topic_count, focus=MODE_FOCUS[mode])},
+        {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
+    ])
+    topics, source = parse_plan(plan_text, topic_count, mode)
+    session["plan"].update(source=source, topics=topics)
+
+
+def interview_messages(session):
+    """Rebuild the model conversation from the saved session, so an interview can resume in another process."""
+    topics, follow_ups = session["plan"]["topics"], session["plan"]["follow_ups_per_topic"]
+    messages = [
+        {"role": "system", "content": INTERVIEW_PROMPT},
+        {"role": "user", "content": json.dumps({
+            "role": session["job"]["title"], "resume": session["candidate"]["resume_text"], "topics": topics,
+        }, ensure_ascii=False)},
+    ]
+    last_topic = session["turns"][-1]["topic_id"] if session["turns"] else None
+    for index, topic in enumerate(topics, 1):
+        turns = [turn for turn in session["turns"] if turn["topic_id"] == topic["id"]]
+        if not turns:
+            break
+        for step, turn in enumerate(turns):
+            messages.append({"role": "system", "content": directive(topic, index, len(topics), step, follow_ups)})
+            messages.append({"role": "assistant", "content": turn["question"]})
+            if turn["answer"] is not None:
+                messages.append({"role": "user", "content": turn["answer"]})
+        if topic["id"] != last_topic and len(turns) <= follow_ups:  # The model skipped on with NEXT_TOPIC.
+            messages.append({"role": "system",
+                             "content": directive(topic, index, len(topics), len(turns), follow_ups)})
+    return messages
+
+
+def topic_position(session, turn):
+    """1-based position of the turn's topic in the plan."""
+    return 1 + [topic["id"] for topic in session["plan"]["topics"]].index(turn["topic_id"])
+
+
+def next_turn(session, settings, notify=lambda: None):
+    """Ask the model for the next question after the last answered turn.
+
+    Returns a new unanswered turn, which the caller appends and saves, or None when every topic is done.
+    The session is not changed, so a failed call can simply be repeated. notify runs before each model step."""
+    topics, follow_ups = session["plan"]["topics"], session["plan"]["follow_ups_per_topic"]
+    messages = interview_messages(session)
+    index, step = 1, 0
+    if session["turns"]:
+        last = session["turns"][-1]
+        index = topic_position(session, last)
+        step = sum(turn["topic_id"] == last["topic_id"] for turn in session["turns"])
+    while index <= len(topics):
+        topic = topics[index - 1]
+        if step <= follow_ups:
+            messages.append({"role": "system", "content": directive(topic, index, len(topics), step, follow_ups)})
+            notify()
+            question = opening_question(settings, messages, topic) if step == 0 else call_model(settings, messages)
+            if step == 0 or NEXT_TOPIC not in question:
+                return {"number": len(session["turns"]) + 1, "topic_id": topic["id"],
+                        "kind": "opening" if step == 0 else "follow_up", "question": question, "answer": None}
+        index, step = index + 1, 0  # Follow-ups used up, or the model judged this topic covered.
+    return None
+
+
+def record_answer(turn, answer):
+    """Store an answer on its turn, cut to MAX_ANSWER_CHARS. Returns True when it was cut."""
+    truncated = len(answer) > MAX_ANSWER_CHARS
+    if truncated:
+        turn["answer_truncated_from"] = len(answer)
+    turn["answer"] = answer[:MAX_ANSWER_CHARS]
+    return truncated
+
+
 def bc_remote_status(session, summary_error, review_path):
     """Map the local outcome to the BC screening status: Skipped, Completed or Error."""
     if session["status"] == "interrupted":
@@ -570,57 +646,34 @@ def run_interview(role, path, resume, settings, topic_count, follow_ups, mode, b
         if session["status"] != "in_progress":
             raise KeyboardInterrupt  # Ctrl+C during Business Central setup: skip the interview.
         print("\nPlanning interview topics...", flush=True)
-        plan_text = call_model(settings, [
-            {"role": "system", "content": PLAN_PROMPT.format(count=topic_count, focus=MODE_FOCUS[mode])},
-            {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
-        ])
-        topics, source = parse_plan(plan_text, topic_count, mode)
-        session["plan"].update(source=source, topics=topics)
+        plan_topics(session, settings, topic_count)
         save_transcript(folder, session)
-        note = " (model plan unusable; using generic topics)" if source == "fallback" else ""
+        topics = session["plan"]["topics"]
+        note = (" (model plan unusable; using generic topics)"
+                if session["plan"]["source"] == "fallback" else "")
         print(f"Mode: {mode}. Topics: " + "; ".join(f"{t['id']} {t['name']} [{t['type']}]" for t in topics) + note)
-        messages = [
-            {"role": "system", "content": INTERVIEW_PROMPT},
-            {"role": "user", "content": json.dumps({**context, "topics": topics}, ensure_ascii=False)},
-        ]
-        for index, topic in enumerate(topics, 1):
-            for step in range(follow_ups + 1):
-                messages.append({"role": "system",
-                                 "content": directive(topic, index, len(topics), step, follow_ups)})
-                print("\nAsking the model...", flush=True)
-                if step == 0:
-                    question = opening_question(settings, messages, topic)
-                else:
-                    question = call_model(settings, messages)
-                    if NEXT_TOPIC in question:
-                        break  # The model judged this topic covered (marker anywhere); next topic.
-                messages.append({"role": "assistant", "content": question})
-                kind = "opening" if step == 0 else "follow_up"
-                session["turns"].append({"number": len(session["turns"]) + 1, "topic_id": topic["id"],
-                                         "kind": kind, "question": question, "answer": None})
-                save_transcript(folder, session)
-                print(f"\nQ{len(session['turns'])} (Topic {index} of {len(topics)}: {topic['name']}, "
-                      f"{kind.replace('_', '-')}): {question}")
-                while True:
-                    answer = input("You: ").strip()
-                    if answer:
-                        break
-                    print("Please enter an answer, or type done / exit.")
-                if answer.casefold() in {"done", "exit"}:
-                    session["status"] = "user_finished"
-                    break
-                if len(answer) > MAX_ANSWER_CHARS:
-                    print(f"Note: your answer was {len(answer):,} characters; only the first "
-                          f"{MAX_ANSWER_CHARS:,} are kept.")
-                    session["turns"][-1]["answer_truncated_from"] = len(answer)
-                    answer = answer[:MAX_ANSWER_CHARS]
-                session["turns"][-1]["answer"] = answer
-                save_transcript(folder, session)
-                messages.append({"role": "user", "content": answer})
-            if session["status"] == "user_finished":
+        while True:
+            turn = next_turn(session, settings, notify=lambda: print("\nAsking the model...", flush=True))
+            if turn is None:
+                session["status"] = "completed"
                 break
-        else:
-            session["status"] = "completed"
+            session["turns"].append(turn)
+            save_transcript(folder, session)
+            index = topic_position(session, turn)
+            print(f"\nQ{turn['number']} (Topic {index} of {len(topics)}: {topics[index - 1]['name']}, "
+                  f"{turn['kind'].replace('_', '-')}): {turn['question']}")
+            while True:
+                answer = input("You: ").strip()
+                if answer:
+                    break
+                print("Please enter an answer, or type done / exit.")
+            if answer.casefold() in {"done", "exit"}:
+                session["status"] = "user_finished"
+                break
+            if record_answer(turn, answer):
+                print(f"Note: your answer was {len(answer):,} characters; only the first "
+                      f"{MAX_ANSWER_CHARS:,} are kept.")
+            save_transcript(folder, session)
     except (KeyboardInterrupt, EOFError):
         print("\nInterview stopped; saving recorded progress.")
         session["status"] = "interrupted"
